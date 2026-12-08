@@ -677,6 +677,12 @@ onMounted(async () => {
         case "closeTab":
           if (tabsStore.activeTab) void tabsStore.closeTab(tabsStore.activeTab.paneId, tabsStore.activeTab.id);
           break;
+        case "pageUp":
+          paneView?.pageUp();
+          break;
+        case "pageDown":
+          paneView?.pageDown();
+          break;
         case "scrollTop":
           paneView?.scrollTop();
           break;

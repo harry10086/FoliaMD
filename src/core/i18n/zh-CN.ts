@@ -619,6 +619,8 @@ export const zhCN = {
     prevTab: "切换到上一个标签页",
     nextTab: "切换到下一个标签页",
     closeTab: "关闭当前标签页",
+    pageUp: "上一页",
+    pageDown: "下一页",
     scrollTop: "滚动到文档顶部",
     scrollBottom: "滚动到文档底部",
     toggleMode: "切换源码 / 实时预览",

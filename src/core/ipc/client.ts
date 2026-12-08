@@ -51,6 +51,13 @@ export interface FoliaIpcError {
   conflict?: ConflictPayload;
 }
 
+export interface GithubReleaseFallback {
+  tagName: string;
+  releaseName?: string | null;
+  releaseUrl: string;
+  publishedAt?: string | null;
+}
+
 export interface NoteTemplateInfo {
   name: string;
   fileName: string;
@@ -596,5 +603,9 @@ export const ipc = {
 
   openTemplatesDir(): Promise<string> {
     return invoke<string>("open_templates_dir");
+  },
+
+  fetchLatestGithubReleaseFallback(owner: string, repo: string): Promise<GithubReleaseFallback> {
+    return invoke<GithubReleaseFallback>("fetch_latest_github_release_fallback", { owner, repo });
   },
 };

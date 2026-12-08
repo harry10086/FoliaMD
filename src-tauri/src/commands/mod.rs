@@ -685,8 +685,10 @@ pub fn reveal_in_file_manager(path: String) -> Result<(), FoliaError> {
     let target = canonicalize_clean(Path::new(&path))?;
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        // Pass `/select,"<path>"` verbatim so explorer.exe handles spaces, commas, and Unicode paths reliably
         Command::new("explorer")
-            .arg(format!("/select,{}", target.display()))
+            .raw_arg(format!("/select,\"{}\"", target.display()))
             .spawn()?;
     }
     #[cfg(target_os = "macos")]
@@ -1189,6 +1191,135 @@ pub fn open_templates_dir(state: State<'_, AppRuntimeState>) -> Result<String, F
         let _ = std::process::Command::new("xdg-open").arg(&dir_str).spawn();
     }
     Ok(dir_str)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubReleaseFallback {
+    pub tag_name: String,
+    pub release_name: Option<String>,
+    pub release_url: String,
+    pub published_at: Option<String>,
+}
+
+fn extract_xml_tag_text(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let start_idx = xml.find(&open)?;
+    let after_open = &xml[start_idx + open.len()..];
+    let gt_idx = after_open.find('>')?;
+    let content = &after_open[gt_idx + 1..];
+    let end_idx = content.find(&close)?;
+    let raw = content[..end_idx].trim();
+    if raw.is_empty() {
+        None
+    } else {
+        Some(
+            raw.replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'"),
+        )
+    }
+}
+
+fn parse_releases_atom_latest(atom: &str, owner: &str, repo: &str) -> Option<GithubReleaseFallback> {
+    let entry_start = atom.find("<entry>")?;
+    let entry_slice = &atom[entry_start..];
+    let entry_end = entry_slice.find("</entry>").unwrap_or(entry_slice.len());
+    let entry = &entry_slice[..entry_end];
+
+    let marker = "/releases/tag/";
+    let tag_pos = entry.find(marker)?;
+    let after_marker = &entry[tag_pos + marker.len()..];
+    let tag_end = after_marker
+        .find(|c: char| matches!(c, '"' | '\'' | '<' | ' ' | '\r' | '\n'))
+        .unwrap_or(after_marker.len());
+    let raw_tag = after_marker[..tag_end].trim();
+    if raw_tag.is_empty() {
+        return None;
+    }
+    let decoded_tag = percent_encoding::percent_decode_str(raw_tag)
+        .decode_utf8_lossy()
+        .to_string();
+    let release_url = format!("https://github.com/{owner}/{repo}/releases/tag/{raw_tag}");
+    let release_name = extract_xml_tag_text(entry, "title");
+    let published_at = extract_xml_tag_text(entry, "updated");
+
+    Some(GithubReleaseFallback {
+        tag_name: decoded_tag,
+        release_name,
+        release_url,
+        published_at,
+    })
+}
+
+#[tauri::command]
+pub async fn fetch_latest_github_release_fallback(
+    owner: String,
+    repo: String,
+) -> Result<GithubReleaseFallback, String> {
+    let valid_ident = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 100
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if !valid_ident(&owner) || !valid_ident(&repo) {
+        return Err("Invalid repository identifier".into());
+    }
+
+    tokio::task::spawn_blocking(move || {
+        let agent = build_remote_image_agent().map_err(|e| e.to_string())?;
+        let ua = "FoliaMD-Updater/1.0";
+
+        // 1) Primary fallback: GitHub web releases Atom feed (not subject to 60 req/hr API rate limit)
+        let atom_url = format!("https://github.com/{owner}/{repo}/releases.atom");
+        if let Ok(resp) = agent
+            .get(&atom_url)
+            .set("User-Agent", ua)
+            .set("Accept", "application/atom+xml, application/xml, text/xml")
+            .call()
+        {
+            if let Ok(body) = resp.into_string() {
+                if let Some(parsed) = parse_releases_atom_latest(&body, &owner, &repo) {
+                    return Ok(parsed);
+                }
+            }
+        }
+
+        // 2) Secondary fallback: follow /releases/latest redirect to /releases/tag/<tag>
+        let latest_url = format!("https://github.com/{owner}/{repo}/releases/latest");
+        let resp = agent
+            .get(&latest_url)
+            .set("User-Agent", ua)
+            .call()
+            .map_err(|e| format!("Fallback request failed: {e}"))?;
+        let final_url = resp.get_url().to_string();
+        let marker = "/releases/tag/";
+        if let Some(idx) = final_url.find(marker) {
+            let raw_tag = final_url[idx + marker.len()..]
+                .split(['?', '#'])
+                .next()
+                .unwrap_or("")
+                .trim();
+            if !raw_tag.is_empty() {
+                let decoded_tag = percent_encoding::percent_decode_str(raw_tag)
+                    .decode_utf8_lossy()
+                    .to_string();
+                return Ok(GithubReleaseFallback {
+                    tag_name: decoded_tag.clone(),
+                    release_name: Some(decoded_tag),
+                    release_url: final_url,
+                    published_at: None,
+                });
+            }
+        }
+        Err("No published release found via fallback".into())
+    })
+    .await
+    .map_err(|e| format!("Fallback task failed: {e}"))?
 }
 
 #[cfg(test)]

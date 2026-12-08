@@ -512,7 +512,7 @@ async function handleCheckUpdate() {
   if (checkingUpdate.value) return;
   checkingUpdate.value = true;
   try {
-    updateResult.value = await checkGithubUpdate();
+    updateResult.value = await checkGithubUpdate({ force: true });
   } finally {
     checkingUpdate.value = false;
   }

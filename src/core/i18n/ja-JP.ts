@@ -621,6 +621,8 @@ export const jaJP: Messages = {
     prevTab: "前のタブへ切替",
     nextTab: "次のタブへ切替",
     closeTab: "現在のタブを閉じる",
+    pageUp: "前のページ",
+    pageDown: "次のページ",
     scrollTop: "先頭へスクロール",
     scrollBottom: "末尾へスクロール",
     toggleMode: "ソース / ライブプレビュー切替",

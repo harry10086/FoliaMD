@@ -500,6 +500,12 @@ function handleJumpLine(line: number) {
 function handleInsertMarkdown(snippet: string) {
   editorRef.value?.insertTextAtCursor(snippet);
 }
+function pageUp() {
+  editorRef.value?.scrollPageUp();
+}
+function pageDown() {
+  editorRef.value?.scrollPageDown();
+}
 function scrollTop() {
   editorRef.value?.scrollToTop();
 }
@@ -549,7 +555,7 @@ function openFindBar(withReplace = false) {
   editorRef.value?.openFindBar(withReplace);
 }
 
-defineExpose({ scrollTop, scrollBottom, openFindBar });
+defineExpose({ pageUp, pageDown, scrollTop, scrollBottom, openFindBar });
 </script>
 
 <template>

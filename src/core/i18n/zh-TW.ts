@@ -621,6 +621,8 @@ export const zhTW: Messages = {
     prevTab: "切換至上一個分頁",
     nextTab: "切換至下一個分頁",
     closeTab: "關閉目前分頁",
+    pageUp: "上一頁",
+    pageDown: "下一頁",
     scrollTop: "捲動至文件頂端",
     scrollBottom: "捲動至文件底端",
     toggleMode: "切換原始碼 / 即時預覽",

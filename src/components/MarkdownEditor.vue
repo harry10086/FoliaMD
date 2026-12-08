@@ -256,6 +256,18 @@ function scrollToLine(lineNumber: number, yAlign: "center" | "start" = "center")
   view.focus();
 }
 
+function scrollPageUp() {
+  if (!view) return;
+  const scroller = view.scrollDOM;
+  const step = Math.max(120, Math.round(scroller.clientHeight * 0.85));
+  scroller.scrollBy({ top: -step, behavior: "smooth" });
+}
+function scrollPageDown() {
+  if (!view) return;
+  const scroller = view.scrollDOM;
+  const step = Math.max(120, Math.round(scroller.clientHeight * 0.85));
+  scroller.scrollBy({ top: step, behavior: "smooth" });
+}
 function scrollToTop() {
   if (!view) return;
   view.dispatch({
@@ -294,7 +306,7 @@ function insertTextAtCursor(snippet: string) {
   view.focus();
 }
 
-defineExpose({ scrollToLine, scrollToTop, scrollToBottom, insertTextAtCursor, openFindBar });
+defineExpose({ scrollToLine, scrollPageUp, scrollPageDown, scrollToTop, scrollToBottom, insertTextAtCursor, openFindBar });
 
 let cachedWordCount = 0;
 let cachedWordDocLen = -1;

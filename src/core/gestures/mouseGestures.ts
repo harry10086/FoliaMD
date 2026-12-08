@@ -4,6 +4,8 @@ export type GestureActionId =
   | "prevTab"
   | "nextTab"
   | "closeTab"
+  | "pageUp"
+  | "pageDown"
   | "scrollTop"
   | "scrollBottom"
   | "toggleMode"
@@ -16,7 +18,7 @@ export type GestureActionId =
   | "quickOpen";
 
 export interface GestureDefinition {
-  sequence: string; // e.g. "L", "R", "DR", "U", "D", "UD"
+  sequence: string; // e.g. "L", "R", "DR", "U", "D", "DU", "UD", "RL"
   action: GestureActionId;
 }
 
@@ -24,6 +26,8 @@ export const GESTURE_ACTION_LABELS: Record<GestureActionId, string> = {
   prevTab: "切换到上一个标签页",
   nextTab: "切换到下一个标签页",
   closeTab: "关闭当前标签页",
+  pageUp: "上一页",
+  pageDown: "下一页",
   scrollTop: "滚动到文档顶部",
   scrollBottom: "滚动到文档底部",
   toggleMode: "切换源码 / 实时预览",
@@ -44,9 +48,11 @@ export const DEFAULT_GESTURES: GestureDefinition[] = [
   { sequence: "L", action: "prevTab" },
   { sequence: "R", action: "nextTab" },
   { sequence: "DR", action: "closeTab" },
-  { sequence: "U", action: "scrollTop" },
-  { sequence: "D", action: "scrollBottom" },
-  { sequence: "UD", action: "toggleMode" },
+  { sequence: "U", action: "pageUp" },
+  { sequence: "D", action: "pageDown" },
+  { sequence: "DU", action: "scrollTop" },
+  { sequence: "UD", action: "scrollBottom" },
+  { sequence: "RL", action: "toggleMode" },
 ];
 
 export function formatGestureSequence(seq: string): string {

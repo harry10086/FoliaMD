@@ -621,6 +621,8 @@ export const enUS: Messages = {
     prevTab: "Previous Tab",
     nextTab: "Next Tab",
     closeTab: "Close Active Tab",
+    pageUp: "Page Up",
+    pageDown: "Page Down",
     scrollTop: "Scroll to Top",
     scrollBottom: "Scroll to Bottom",
     toggleMode: "Toggle Source / Live Preview",

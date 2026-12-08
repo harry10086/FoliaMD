@@ -51,15 +51,36 @@ export function buildAutoSurroundTransaction(
   return { ...spec, userEvent: "input.type" };
 }
 
-export const markdownAutoSurroundExtension: Extension = EditorView.inputHandler.of(
-  (view, from, to, text) => {
-    if (view.composing || from === to) return false;
+let lastCompositionEndAt = 0;
+
+export const markdownAutoSurroundExtension: Extension = [
+  EditorView.domEventHandlers({
+    compositionend() {
+      lastCompositionEndAt = Date.now();
+      return false;
+    },
+  }),
+  EditorView.inputHandler.of((view, from, to, text) => {
+    // Ignore IME composition commits (Windows Chinese IME commits punctuation like 《、（、*、~
+    // right after compositionend with a non-empty [from, to] composition range).
+    if (
+      view.composing ||
+      view.compositionStarted ||
+      from === to ||
+      Date.now() - lastCompositionEndAt < 100
+    ) {
+      return false;
+    }
+    const main = view.state.selection.main;
+    if (main.empty || from !== main.from || to !== main.to) {
+      return false;
+    }
     const tr = buildAutoSurroundTransaction(view.state, text);
     if (!tr) return false;
     view.dispatch(tr);
     return true;
-  }
-);
+  }),
+];
 
 function toggleInlineWrap(view: EditorView, marker: string): boolean {
   const { state } = view;

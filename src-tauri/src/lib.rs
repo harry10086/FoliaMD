@@ -418,6 +418,7 @@ pub fn run() {
             commands::create_note_template,
             commands::delete_note_template,
             commands::open_templates_dir,
+            commands::fetch_latest_github_release_fallback,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Folia application");
