@@ -6,11 +6,20 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
-import { RangeSetBuilder, StateEffect, StateField, type Extension } from "@codemirror/state";
-import { marked } from "marked";
+import { RangeSetBuilder, StateEffect, StateField, Transaction, type Extension } from "@codemirror/state";
 import { toAssetUrl } from "@/core/ipc/client";
+import { getPreviewMarkdownIt } from "@/core/markdown/markdownItInstance";
+import { sanitizeMarkdownHtml } from "@/core/markdown/sanitize";
 import { highlightCodeBlock } from "@/core/markdown/codeHighlighter";
 import { attachMermaidExportToolbar } from "@/core/export/mermaidExport";
+import { t } from "@/core/i18n";
+import {
+  applyTableEditAction,
+  computeTableCellSpans,
+  getTableActionCapabilities,
+  parseMarkdownTable,
+  type TableEditAction,
+} from "@/core/markdown/tableUtils";
 
 export interface LivePreviewCallbacks {
   getNotePath: () => string | null;
@@ -657,10 +666,114 @@ export function parseTableAlignments(separatorLine: string): TableColumnAlign[] 
   });
 }
 
+let activeTableMenuCleanup: (() => void) | null = null;
+
+function closeActiveTableContextMenu() {
+  if (activeTableMenuCleanup) {
+    activeTableMenuCleanup();
+    activeTableMenuCleanup = null;
+  }
+}
+
+function openTableContextMenu(
+  x: number,
+  y: number,
+  rawMarkdown: string,
+  section: "header" | "body",
+  row: number,
+  col: number,
+  onSelect: (action: TableEditAction) => void
+) {
+  closeActiveTableContextMenu();
+  const parsed = parseMarkdownTable(rawMarkdown);
+  if (!parsed) return;
+  const caps = getTableActionCapabilities(parsed, section, row, col);
+
+  const menu = document.createElement("div");
+  menu.className = "folia-table-ctx-menu";
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+
+  type MenuEntry =
+    | { kind: "sep" }
+    | { kind: "item"; action: TableEditAction; label: string; enabled: boolean; danger?: boolean };
+
+  const entries: MenuEntry[] = [
+    { kind: "item", action: "mergeRight", label: t("editor.tableMergeRight"), enabled: caps.canMergeRight },
+    { kind: "item", action: "mergeDown", label: t("editor.tableMergeDown"), enabled: caps.canMergeDown },
+    { kind: "item", action: "unmerge", label: t("editor.tableUnmerge"), enabled: caps.canUnmerge },
+    { kind: "sep" },
+    { kind: "item", action: "insertRowAbove", label: t("editor.tableInsertRowAbove"), enabled: caps.canInsertRowAbove },
+    { kind: "item", action: "insertRowBelow", label: t("editor.tableInsertRowBelow"), enabled: caps.canInsertRowBelow },
+    { kind: "item", action: "insertColLeft", label: t("editor.tableInsertColLeft"), enabled: caps.canInsertColLeft },
+    { kind: "item", action: "insertColRight", label: t("editor.tableInsertColRight"), enabled: caps.canInsertColRight },
+    { kind: "sep" },
+    { kind: "item", action: "deleteRow", label: t("editor.tableDeleteRow"), enabled: caps.canDeleteRow, danger: true },
+    { kind: "item", action: "deleteCol", label: t("editor.tableDeleteCol"), enabled: caps.canDeleteCol, danger: true },
+  ];
+
+  for (const entry of entries) {
+    if (entry.kind === "sep") {
+      const sep = document.createElement("div");
+      sep.className = "folia-table-ctx-sep";
+      menu.appendChild(sep);
+      continue;
+    }
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `folia-table-ctx-item${entry.danger ? " is-danger" : ""}`;
+    btn.textContent = entry.label;
+    btn.disabled = !entry.enabled;
+    btn.addEventListener("mousedown", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeActiveTableContextMenu();
+      if (entry.enabled) onSelect(entry.action);
+    });
+    menu.appendChild(btn);
+  }
+
+  document.body.appendChild(menu);
+
+  // Viewport clamping so the menu never clips off the bottom or right edge
+  const rect = menu.getBoundingClientRect();
+  const pad = 8;
+  const clampedX = Math.max(pad, Math.min(x, window.innerWidth - rect.width - pad));
+  const clampedY = Math.max(pad, Math.min(y, window.innerHeight - rect.height - pad));
+  menu.style.left = `${clampedX}px`;
+  menu.style.top = `${clampedY}px`;
+
+  const onPointerDown = (ev: MouseEvent) => {
+    if (!menu.contains(ev.target as Node)) closeActiveTableContextMenu();
+  };
+  const onKeyDown = (ev: KeyboardEvent) => {
+    if (ev.key === "Escape") closeActiveTableContextMenu();
+  };
+  const onBlurOrScroll = () => closeActiveTableContextMenu();
+
+  window.addEventListener("mousedown", onPointerDown, true);
+  window.addEventListener("keydown", onKeyDown, true);
+  window.addEventListener("blur", onBlurOrScroll);
+  window.addEventListener("scroll", onBlurOrScroll, true);
+
+  activeTableMenuCleanup = () => {
+    window.removeEventListener("mousedown", onPointerDown, true);
+    window.removeEventListener("keydown", onKeyDown, true);
+    window.removeEventListener("blur", onBlurOrScroll);
+    window.removeEventListener("scroll", onBlurOrScroll, true);
+    menu.remove();
+  };
+}
+
 class TableWidget extends WidgetType {
   constructor(
     readonly rawMarkdown: string,
     readonly blockFrom: number,
+    readonly blockTo: number,
     readonly notePath: string | null,
     readonly cb: LivePreviewCallbacks
   ) {
@@ -670,6 +783,7 @@ class TableWidget extends WidgetType {
     return (
       other.rawMarkdown === this.rawMarkdown &&
       other.blockFrom === this.blockFrom &&
+      other.blockTo === this.blockTo &&
       other.notePath === this.notePath
     );
   }
@@ -688,11 +802,19 @@ class TableWidget extends WidgetType {
       acc += line.length + 1;
     }
 
-    const lines = rawLines.filter((l) => l.trim().length > 0);
-    if (lines.length < 2) return shell;
+    const parsed = parseMarkdownTable(this.rawMarkdown);
+    if (!parsed) return shell;
 
-    const headers = splitTableRowCells(lines[0]);
-    const alignments = parseTableAlignments(lines[1]);
+    const { headers, alignments, rows: bodyRows } = parsed;
+    const headerSpans = computeTableCellSpans([headers])[0] ?? [];
+    const bodySpans = computeTableCellSpans(bodyRows);
+
+    // Map each non-empty body row index back to its offset in `rawMarkdown`
+    const bodyRowOffsets: number[] = [];
+    for (let i = 2; i < rawLines.length; i++) {
+      if (rawLines[i].trim()) bodyRowOffsets.push(rowOffsets[i] ?? 0);
+    }
+
     const table = document.createElement("table");
     table.className = "folia-md-table";
 
@@ -701,12 +823,19 @@ class TableWidget extends WidgetType {
       const thead = document.createElement("thead");
       const trHead = document.createElement("tr");
       trHead.dataset.rowOffset = String(rowOffsets[0] ?? 0);
-      for (let c = 0; c < headers.length; c++) {
+      for (let c = 0; c < headerSpans.length; c++) {
+        const cell = headerSpans[c];
+        if (cell.hidden) continue;
         const th = document.createElement("th");
         const align = alignments[c] ?? "left";
         th.style.textAlign = align;
         th.setAttribute("align", align);
-        th.innerHTML = renderSimpleInlineHtml(headers[c], this.notePath);
+        if (cell.colspan > 1) th.colSpan = cell.colspan;
+        if (cell.rowspan > 1) th.rowSpan = cell.rowspan;
+        th.dataset.section = "header";
+        th.dataset.row = "0";
+        th.dataset.col = String(c);
+        th.innerHTML = renderSimpleInlineHtml(cell.displayText, this.notePath);
         trHead.appendChild(th);
       }
       thead.appendChild(trHead);
@@ -714,23 +843,62 @@ class TableWidget extends WidgetType {
     }
 
     const tbody = document.createElement("tbody");
-    for (let i = 2; i < rawLines.length; i++) {
-      if (!rawLines[i].trim()) continue;
-      const cells = splitTableRowCells(rawLines[i]);
+    for (let r = 0; r < bodySpans.length; r++) {
       const tr = document.createElement("tr");
-      tr.dataset.rowOffset = String(rowOffsets[i] ?? 0);
-      for (let c = 0; c < headers.length; c++) {
+      tr.dataset.rowOffset = String(bodyRowOffsets[r] ?? rowOffsets[2] ?? 0);
+      for (let c = 0; c < bodySpans[r].length; c++) {
+        const cell = bodySpans[r][c];
+        if (cell.hidden) continue;
         const td = document.createElement("td");
         const align = alignments[c] ?? "left";
         td.style.textAlign = align;
         td.setAttribute("align", align);
-        td.innerHTML = renderSimpleInlineHtml(cells[c] ?? "", this.notePath);
+        if (cell.colspan > 1) td.colSpan = cell.colspan;
+        if (cell.rowspan > 1) td.rowSpan = cell.rowspan;
+        td.dataset.section = "body";
+        td.dataset.row = String(r);
+        td.dataset.col = String(c);
+        td.innerHTML = renderSimpleInlineHtml(cell.displayText, this.notePath);
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
     }
     table.appendChild(tbody);
     wrap.appendChild(table);
+
+    // Right-click context menu for cell merge/unmerge & row/column operations
+    wrap.addEventListener("contextmenu", (e) => {
+      if (view.state.readOnly) return;
+      const target = e.target as HTMLElement | null;
+      const cellEl = target?.closest<HTMLTableCellElement>("th[data-section], td[data-section]");
+      if (!cellEl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const section = cellEl.dataset.section === "header" ? "header" : "body";
+      const row = Number(cellEl.dataset.row ?? 0);
+      const col = Number(cellEl.dataset.col ?? 0);
+      openTableContextMenu(e.clientX, e.clientY, this.rawMarkdown, section, row, col, (action) => {
+        const updated = applyTableEditAction(this.rawMarkdown, section, row, col, action);
+        if (!updated || updated === this.rawMarkdown) return;
+        const docLen = view.state.doc.length;
+        const from = Math.max(0, Math.min(this.blockFrom, docLen));
+        const to = Math.max(from, Math.min(this.blockTo, docLen));
+        const safeAnchor = from > 0 ? from - 1 : Math.min(docLen, to + 1);
+        const curHead = view.state.selection.main.head;
+        // Anchor the pre-edit selection right beside the table (without recording a history step
+        // or scrolling) so pressing Ctrl+Z later restores focus right here instead of jumping to line 1.
+        if (curHead < from - 1 || curHead > to + 1) {
+          view.dispatch({
+            selection: { anchor: safeAnchor },
+            annotations: Transaction.addToHistory.of(false),
+          });
+        }
+        view.dispatch({
+          changes: { from, to, insert: updated },
+        });
+        view.contentDOM.focus({ preventScroll: true });
+      });
+    });
 
     // Re-measure CodeMirror height whenever images inside cells finish loading, and wire lightbox zoom
     for (const img of Array.from(table.querySelectorAll<HTMLImageElement>("img"))) {
@@ -747,6 +915,13 @@ class TableWidget extends WidgetType {
     let downY = 0;
     let downBtn = -1;
     wrap.addEventListener("mousedown", (e) => {
+      if (e.button === 2) {
+        // Prevent CodeMirror from moving the cursor into the table block on right-click
+        // (which would collapse the rendered table back into raw Markdown before contextmenu fires)
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       downX = e.clientX;
       downY = e.clientY;
       downBtn = e.button;
@@ -803,7 +978,13 @@ class TableWidget extends WidgetType {
     unobserveWidgetResize(dom);
   }
   ignoreEvent(event: Event) {
-    return event.type === "mousedown" || event.type === "mouseup" || event.type === "click";
+    return (
+      event.type === "mousedown" ||
+      event.type === "mouseup" ||
+      event.type === "click" ||
+      event.type === "contextmenu" ||
+      event.type === "pointerdown"
+    );
   }
 }
 
@@ -856,8 +1037,8 @@ class DetailsWidget extends WidgetType {
     const bodyEl = document.createElement("div");
     bodyEl.className = "folia-md-details-body";
     try {
-      const rendered = marked.parse(parsed.bodyMarkdown, { gfm: true, breaks: true, async: false });
-      bodyEl.innerHTML = typeof rendered === "string" ? rendered : escapeHtml(parsed.bodyMarkdown);
+      const rendered = getPreviewMarkdownIt().render(parsed.bodyMarkdown);
+      bodyEl.innerHTML = sanitizeMarkdownHtml(rendered);
     } catch {
       bodyEl.textContent = parsed.bodyMarkdown;
     }
@@ -2255,152 +2436,226 @@ export function decorateInlinePatterns(
   }
 }
 
+interface CachedBlockEntry {
+  from: number;
+  to: number;
+  decoration: Decoration;
+}
+
+interface BlockWidgetsState {
+  liveEnabled: boolean;
+  notePath: string | null;
+  blocks: CachedBlockEntry[];
+  expandedKey: string;
+  decorations: DecorationSet;
+}
+
 function createBlockWidgetsField(cb: LivePreviewCallbacks) {
-  const compute = (state: EditorView["state"]): DecorationSet => {
+  const scanBlocks = (state: EditorView["state"]): CachedBlockEntry[] => {
+    const entries: CachedBlockEntry[] = [];
     try {
-      if (!cb.isLiveMode() || cb.isLargeFile()) return Decoration.none;
       const doc = state.doc;
-    const builder = new RangeSetBuilder<Decoration>();
-    const focused = state.field(editorFocusedField, false) ?? false;
-    const selRanges = state.selection.ranges;
-    const isSelIn = (from: number, to: number) =>
-      focused && selRanges.some((r) => r.from <= to && r.to >= from);
+      const notePath = cb.getNotePath();
+      let ln = 1;
+      while (ln <= doc.lines) {
+        const line = doc.line(ln);
+        const trimmed = line.text.trim();
 
-    let ln = 1;
-    while (ln <= doc.lines) {
-      const line = doc.line(ln);
-      const trimmed = line.text.trim();
-
-      // Fenced code blocks (Mermaid diagrams + Editorial Code Block Cards!)
-      const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
-      if (fenceMatch) {
-        const fenceChar = fenceMatch[1][0];
-        const lang = fenceMatch[2].trim();
-        let endLn = ln + 1;
-        while (endLn <= doc.lines) {
-          const t = doc.line(endLn).text.trim();
-          if (t.startsWith(fenceChar.repeat(3)) && t.replace(new RegExp(`\\${fenceChar}`, "g"), "").trim() === "") {
-            break;
+        // Fenced code blocks (Mermaid diagrams + Editorial Code Block Cards!)
+        const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+        if (fenceMatch) {
+          const fenceChar = fenceMatch[1][0];
+          const lang = fenceMatch[2].trim();
+          let endLn = ln + 1;
+          while (endLn <= doc.lines) {
+            const t = doc.line(endLn).text.trim();
+            if (t.startsWith(fenceChar.repeat(3)) && t.replace(new RegExp(`\\${fenceChar}`, "g"), "").trim() === "") {
+              break;
+            }
+            endLn++;
           }
-          endLn++;
-        }
-        if (endLn <= doc.lines) {
-          const blockFrom = line.from;
-          const blockTo = doc.line(endLn).to;
-          if (!isSelIn(blockFrom, blockTo)) {
+          if (endLn <= doc.lines) {
+            const blockFrom = line.from;
+            const blockTo = doc.line(endLn).to;
             const innerStart = Math.min(line.to + 1, doc.line(endLn).from);
             const innerEnd = Math.max(innerStart, doc.line(endLn).from - 1);
             const code = innerStart <= doc.line(endLn).from ? state.sliceDoc(innerStart, innerEnd) : "";
-            if (/^mermaid$/i.test(lang)) {
-              builder.add(blockFrom, blockTo, Decoration.replace({ widget: new MermaidWidget(code.trim()), block: true }));
-            } else {
-              builder.add(blockFrom, blockTo, Decoration.replace({ widget: new CodeBlockWidget(code, lang), block: true }));
-            }
+            const decoration = /^mermaid$/i.test(lang)
+              ? Decoration.replace({ widget: new MermaidWidget(code.trim()), block: true })
+              : Decoration.replace({ widget: new CodeBlockWidget(code, lang), block: true });
+            entries.push({ from: blockFrom, to: blockTo, decoration });
+            ln = endLn + 1;
+            continue;
           }
-          ln = endLn + 1;
-          continue;
         }
-      }
 
-      if (trimmed === "$$") {
-        let endLn = ln + 1;
-        while (endLn <= doc.lines && doc.line(endLn).text.trim() !== "$$") endLn++;
-        if (endLn <= doc.lines) {
-          const blockFrom = line.from;
-          const blockTo = doc.line(endLn).to;
-          if (!isSelIn(blockFrom, blockTo)) {
+        if (trimmed === "$$") {
+          let endLn = ln + 1;
+          while (endLn <= doc.lines && doc.line(endLn).text.trim() !== "$$") endLn++;
+          if (endLn <= doc.lines) {
+            const blockFrom = line.from;
+            const blockTo = doc.line(endLn).to;
             const tex = state.sliceDoc(line.to + 1, doc.line(endLn).from).trim();
-            builder.add(blockFrom, blockTo, Decoration.replace({ widget: new MathWidget(tex, true), block: true }));
+            entries.push({
+              from: blockFrom,
+              to: blockTo,
+              decoration: Decoration.replace({ widget: new MathWidget(tex, true), block: true }),
+            });
+            ln = endLn + 1;
+            continue;
           }
-          ln = endLn + 1;
-          continue;
         }
-      }
 
-      if (/^<details(?:\s[^>]*)?>$/i.test(trimmed)) {
-        let depth = 1;
-        let endLn = ln + 1;
-        let innerFence: string | null = null;
-        while (endLn <= doc.lines && depth > 0) {
-          const lt = doc.line(endLn).text.trim();
-          const fm = /^(`{3,}|~{3,})/.exec(lt);
-          if (fm) {
-            if (!innerFence) innerFence = fm[1][0];
-            else if (lt.startsWith(innerFence.repeat(3)) && lt.replace(new RegExp(`\\${innerFence}`, "g"), "").trim() === "") {
-              innerFence = null;
+        if (/^<details(?:\s[^>]*)?>$/i.test(trimmed)) {
+          let depth = 1;
+          let endLn = ln + 1;
+          let innerFence: string | null = null;
+          while (endLn <= doc.lines && depth > 0) {
+            const lt = doc.line(endLn).text.trim();
+            const fm = /^(`{3,}|~{3,})/.exec(lt);
+            if (fm) {
+              if (!innerFence) innerFence = fm[1][0];
+              else if (lt.startsWith(innerFence.repeat(3)) && lt.replace(new RegExp(`\\${innerFence}`, "g"), "").trim() === "") {
+                innerFence = null;
+              }
+            } else if (!innerFence) {
+              if (/^<details(?:\s[^>]*)?>$/i.test(lt)) depth++;
+              else if (/^<\/details>$/i.test(lt)) depth--;
             }
-          } else if (!innerFence) {
-            if (/^<details(?:\s[^>]*)?>$/i.test(lt)) depth++;
-            else if (/^<\/details>$/i.test(lt)) depth--;
+            if (depth === 0) break;
+            endLn++;
           }
-          if (depth === 0) break;
-          endLn++;
+          if (depth === 0 && endLn <= doc.lines) {
+            const blockFrom = line.from;
+            const blockTo = doc.line(endLn).to;
+            const rawDetails = state.sliceDoc(blockFrom, blockTo);
+            entries.push({
+              from: blockFrom,
+              to: blockTo,
+              decoration: Decoration.replace({
+                widget: new DetailsWidget(rawDetails, notePath, cb.onImageClick),
+                block: true,
+              }),
+            });
+            ln = endLn + 1;
+            continue;
+          }
         }
-        if (depth === 0 && endLn <= doc.lines) {
+
+        if (
+          trimmed.includes("|") &&
+          ln + 1 <= doc.lines &&
+          /^\|?[\s:-]+\|[\s|:-]+$/.test(doc.line(ln + 1).text.trim())
+        ) {
+          let endLn = ln + 1;
+          while (endLn + 1 <= doc.lines && doc.line(endLn + 1).text.trim().includes("|")) endLn++;
           const blockFrom = line.from;
           const blockTo = doc.line(endLn).to;
-          if (!isSelIn(blockFrom, blockTo)) {
-            const rawDetails = state.sliceDoc(blockFrom, blockTo);
-            builder.add(
-              blockFrom,
-              blockTo,
-              Decoration.replace({
-                widget: new DetailsWidget(rawDetails, cb.getNotePath(), cb.onImageClick),
-                block: true,
-              })
-            );
-          }
+          const rawTable = state.sliceDoc(blockFrom, blockTo);
+          entries.push({
+            from: blockFrom,
+            to: blockTo,
+            decoration: Decoration.replace({
+              widget: new TableWidget(rawTable, blockFrom, blockTo, notePath, cb),
+              block: true,
+            }),
+          });
           ln = endLn + 1;
           continue;
         }
+
+        ln++;
       }
-
-      if (
-        trimmed.includes("|") &&
-        ln + 1 <= doc.lines &&
-        /^\|?[\s:-]+\|[\s|:-]+$/.test(doc.line(ln + 1).text.trim())
-      ) {
-        let endLn = ln + 1;
-        while (endLn + 1 <= doc.lines && doc.line(endLn + 1).text.trim().includes("|")) endLn++;
-        const blockFrom = line.from;
-        const blockTo = doc.line(endLn).to;
-        if (!isSelIn(blockFrom, blockTo)) {
-          const rawTable = state.sliceDoc(blockFrom, blockTo);
-          builder.add(
-            blockFrom,
-            blockTo,
-            Decoration.replace({
-              widget: new TableWidget(rawTable, blockFrom, cb.getNotePath(), cb),
-              block: true,
-            })
-          );
-        }
-        ln = endLn + 1;
-        continue;
-      }
-
-      ln++;
-    }
-
-    return builder.finish();
     } catch (err) {
-      console.error("Folia block widget decoration error:", err);
-      return Decoration.none;
+      console.error("Folia block widget scan error:", err);
     }
+    return entries;
   };
 
-  return StateField.define<DecorationSet>({
-    create(state) {
-      return compute(state);
-    },
-    update(deco, tr) {
-      const focusChanged = tr.effects.some((e) => e.is(editorFocusEffect));
-      if (tr.docChanged || tr.selection || tr.reconfigured || focusChanged) {
-        return compute(tr.state);
+  const computeExpandedKey = (blocks: CachedBlockEntry[], state: EditorView["state"]): string => {
+    const focused = state.field(editorFocusedField, false) ?? false;
+    if (!focused || blocks.length === 0) return "";
+    const selRanges = state.selection.ranges;
+    let key = "";
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (selRanges.some((r) => r.from <= b.to && r.to >= b.from)) {
+        key += key ? `,${i}` : `${i}`;
       }
-      return deco;
+    }
+    return key;
+  };
+
+  const buildDecorations = (blocks: CachedBlockEntry[], state: EditorView["state"]): DecorationSet => {
+    if (blocks.length === 0) return Decoration.none;
+    const focused = state.field(editorFocusedField, false) ?? false;
+    const selRanges = state.selection.ranges;
+    const builder = new RangeSetBuilder<Decoration>();
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      const expanded = focused && selRanges.some((r) => r.from <= b.to && r.to >= b.from);
+      if (!expanded) {
+        builder.add(b.from, b.to, b.decoration);
+      }
+    }
+    return builder.finish();
+  };
+
+  const computeFull = (state: EditorView["state"]): BlockWidgetsState => {
+    const liveEnabled = cb.isLiveMode() && !cb.isLargeFile();
+    const notePath = cb.getNotePath();
+    if (!liveEnabled) {
+      return { liveEnabled: false, notePath, blocks: [], expandedKey: "", decorations: Decoration.none };
+    }
+    const blocks = scanBlocks(state);
+    const expandedKey = computeExpandedKey(blocks, state);
+    return {
+      liveEnabled: true,
+      notePath,
+      blocks,
+      expandedKey,
+      decorations: buildDecorations(blocks, state),
+    };
+  };
+
+  return StateField.define<BlockWidgetsState>({
+    create(state) {
+      return computeFull(state);
     },
-    provide: (f) => EditorView.decorations.from(f),
+    update(prev, tr) {
+      const focusChanged = tr.effects.some((e) => e.is(editorFocusEffect));
+      const forcedRefresh = tr.effects.some((e) => e.is(refreshLivePreviewEffect));
+      const liveEnabled = cb.isLiveMode() && !cb.isLargeFile();
+      const notePath = cb.getNotePath();
+
+      // Full rescan only when document content, mode, note path, or configuration changes
+      if (
+        tr.docChanged ||
+        tr.reconfigured ||
+        liveEnabled !== prev.liveEnabled ||
+        notePath !== prev.notePath
+      ) {
+        return computeFull(tr.state);
+      }
+
+      if (!liveEnabled) return prev;
+
+      // On cursor/selection/focus updates, reuse cached block ranges and skip rebuild if expanded set is unchanged
+      if (tr.selection || focusChanged || forcedRefresh) {
+        const nextExpandedKey = computeExpandedKey(prev.blocks, tr.state);
+        if (nextExpandedKey === prev.expandedKey && !forcedRefresh) {
+          return prev;
+        }
+        return {
+          ...prev,
+          expandedKey: nextExpandedKey,
+          decorations: buildDecorations(prev.blocks, tr.state),
+        };
+      }
+
+      return prev;
+    },
+    provide: (f) => EditorView.decorations.from(f, (v) => v.decorations),
   });
 }
 
@@ -2524,6 +2779,7 @@ export function createMarkdownLivePreviewExtension(cb: LivePreviewCallbacks): Ex
         this.decorations = buildLineAndInlineDecorations(view, cb, true);
 
         this.onMouseDownBound = (e: MouseEvent) => {
+          if (e.button !== 0) return;
           this.pointerSelecting = true;
           this.lastMouseDownDetail = e.detail;
           // Check if the user is starting a drag on a line that is ALREADY expanded in raw source

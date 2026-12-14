@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   X,
@@ -35,9 +35,10 @@ import {
 } from "lucide-vue-next";
 import MarkdownEditor from "./MarkdownEditor.vue";
 import MarkdownPreviewPane from "./MarkdownPreviewPane.vue";
-import TerminalPane from "./TerminalPane.vue";
 import OutlinePanel from "./OutlinePanel.vue";
 import AttachmentBar from "./AttachmentBar.vue";
+
+const TerminalPane = defineAsyncComponent(() => import("./TerminalPane.vue"));
 import { toAssetUrl, ipc, isTauriRuntime } from "@/core/ipc/client";
 import type { HeadingItem } from "@/core/markdown/outline";
 import { getLanguageDisplayNameForFilename } from "@/core/markdown/codeHighlighter";

@@ -43,6 +43,16 @@ pub struct SaveAssetResult {
     pub relative_path: String,
 }
 
+async fn run_blocking_io<T, F>(f: F) -> Result<T, FoliaError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, FoliaError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| FoliaError::Io(std::io::Error::other(format!("后台 IO 线程异常: {e}"))))?
+}
+
 #[tauri::command]
 pub fn register_workspaces(
     state: State<'_, AppRuntimeState>,
@@ -121,22 +131,22 @@ pub fn take_pending_open_files(state: State<'_, AppRuntimeState>) -> Vec<String>
 }
 
 #[tauri::command]
-pub fn scan_workspace(
+pub async fn scan_workspace(
     workspace_id: String,
     root_path: String,
     show_hidden: bool,
 ) -> Result<FileNode, FoliaError> {
-    fs::scan_workspace_tree(Path::new(&root_path), &workspace_id, show_hidden)
+    run_blocking_io(move || fs::scan_workspace_tree(Path::new(&root_path), &workspace_id, show_hidden)).await
 }
 
 #[tauri::command]
-pub fn read_file(path: String) -> Result<FileDocument, FoliaError> {
-    fs::read_document(Path::new(&path))
+pub async fn read_file(path: String) -> Result<FileDocument, FoliaError> {
+    run_blocking_io(move || fs::read_document(Path::new(&path))).await
 }
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub fn save_file(
+pub async fn save_file(
     state: State<'_, AppRuntimeState>,
     path: String,
     content: String,
@@ -146,85 +156,105 @@ pub fn save_file(
     expected_hash: Option<String>,
     force: bool,
 ) -> Result<SaveFileResult, FoliaError> {
-    let target = PathBuf::from(&path);
-    let canon = canonicalize_clean(&target).unwrap_or_else(|_| target.clone());
-    let canon_str = path_to_string(&canon);
+    let guard = state.watcher.guard.clone();
+    let app_data_dir = state.app_data_dir.clone();
+    run_blocking_io(move || {
+        let target = PathBuf::from(&path);
+        let canon = canonicalize_clean(&target).unwrap_or_else(|_| target.clone());
+        let canon_str = path_to_string(&canon);
 
-    if !force && canon.exists() {
-        if let Some(exp) = expected_hash {
-            if let Ok(disk_hash) = compute_disk_hash(&canon) {
-                if disk_hash != exp {
-                    let disk_doc = fs::read_document(&canon)?;
-                    return Err(FoliaError::Conflict(ConflictPayload {
-                        disk_content: disk_doc.content,
-                        disk_hash: disk_doc.hash,
-                        disk_mtime_ms: disk_doc.mtime_ms,
-                        encoding: disk_doc.encoding,
-                        has_bom: disk_doc.has_bom,
-                        line_ending: disk_doc.line_ending.as_str().to_string(),
-                    }));
+        if !force && canon.exists() {
+            if let Some(exp) = expected_hash {
+                if let Ok(disk_hash) = compute_disk_hash(&canon) {
+                    if disk_hash != exp {
+                        let disk_doc = fs::read_document(&canon)?;
+                        return Err(FoliaError::Conflict(ConflictPayload {
+                            disk_content: disk_doc.content,
+                            disk_hash: disk_doc.hash,
+                            disk_mtime_ms: disk_doc.mtime_ms,
+                            encoding: disk_doc.encoding,
+                            has_bom: disk_doc.has_bom,
+                            line_ending: disk_doc.line_ending.as_str().to_string(),
+                        }));
+                    }
                 }
             }
         }
-    }
 
-    let le = LineEnding::from_label(&line_ending);
-    let bytes = fs::encoding::encode_text(&content, &encoding, has_bom, le);
-    let precomputed_hash = fs::encoding::hash_bytes(&bytes);
+        let le = LineEnding::from_label(&line_ending);
+        let bytes = fs::encoding::encode_text(&content, &encoding, has_bom, le);
+        let precomputed_hash = fs::encoding::hash_bytes(&bytes);
 
-    state.watcher.guard.record_write(&canon_str, &precomputed_hash);
+        guard.record_write(&canon_str, &precomputed_hash);
 
-    let (result, _) = fs::encode_and_write(&canon, &content, &encoding, has_bom, le)?;
-    let _ = config::delete_draft(&state.app_data_dir, &canon_str);
-    Ok(result)
+        let (result, _) = fs::encode_and_write(&canon, &content, &encoding, has_bom, le)?;
+        let _ = config::delete_draft(&app_data_dir, &canon_str);
+        Ok(result)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn create_file(
+pub async fn create_file(
     parent_dir: String,
     name: String,
     initial_content: Option<String>,
 ) -> Result<String, FoliaError> {
-    let created = fs::create_note_file(
-        Path::new(&parent_dir),
-        &name,
-        initial_content.as_deref().unwrap_or(""),
-    )?;
-    Ok(path_to_string(&created))
+    run_blocking_io(move || {
+        let created = fs::create_note_file(
+            Path::new(&parent_dir),
+            &name,
+            initial_content.as_deref().unwrap_or(""),
+        )?;
+        Ok(path_to_string(&created))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn create_folder(parent_dir: String, name: String) -> Result<String, FoliaError> {
-    let created = fs::create_folder(Path::new(&parent_dir), &name)?;
-    Ok(path_to_string(&created))
+pub async fn create_folder(parent_dir: String, name: String) -> Result<String, FoliaError> {
+    run_blocking_io(move || {
+        let created = fs::create_folder(Path::new(&parent_dir), &name)?;
+        Ok(path_to_string(&created))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn rename_path(old_path: String, new_name: String) -> Result<String, FoliaError> {
-    let renamed = fs::rename_entry(Path::new(&old_path), &new_name)?;
-    Ok(path_to_string(&renamed))
+pub async fn rename_path(old_path: String, new_name: String) -> Result<String, FoliaError> {
+    run_blocking_io(move || {
+        let renamed = fs::rename_entry(Path::new(&old_path), &new_name)?;
+        Ok(path_to_string(&renamed))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn move_path(src_path: String, dest_dir: String) -> Result<String, FoliaError> {
-    let moved = fs::move_entry(Path::new(&src_path), Path::new(&dest_dir))?;
-    Ok(path_to_string(&moved))
+pub async fn move_path(src_path: String, dest_dir: String) -> Result<String, FoliaError> {
+    run_blocking_io(move || {
+        let moved = fs::move_entry(Path::new(&src_path), Path::new(&dest_dir))?;
+        Ok(path_to_string(&moved))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn copy_path(src_path: String, dest_dir: String) -> Result<String, FoliaError> {
-    let copied = fs::copy_entry(Path::new(&src_path), Path::new(&dest_dir))?;
-    Ok(path_to_string(&copied))
+pub async fn copy_path(src_path: String, dest_dir: String) -> Result<String, FoliaError> {
+    run_blocking_io(move || {
+        let copied = fs::copy_entry(Path::new(&src_path), Path::new(&dest_dir))?;
+        Ok(path_to_string(&copied))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn delete_to_trash(path: String) -> Result<(), FoliaError> {
-    fs::delete_to_trash(Path::new(&path))
+pub async fn delete_to_trash(path: String) -> Result<(), FoliaError> {
+    run_blocking_io(move || fs::delete_to_trash(Path::new(&path))).await
 }
 
 #[tauri::command]
-pub fn list_attachments(note_path: String) -> Result<Vec<AttachmentItem>, FoliaError> {
-    fs::list_attachments(Path::new(&note_path))
+pub async fn list_attachments(note_path: String) -> Result<Vec<AttachmentItem>, FoliaError> {
+    run_blocking_io(move || fs::list_attachments(Path::new(&note_path))).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -589,12 +619,59 @@ pub fn compute_relative_link(from_note_path: String, target_path: String) -> Res
 }
 
 #[tauri::command]
-pub fn resolve_relative_path(from_note_path: String, relative_path: String) -> Result<String, FoliaError> {
+pub fn resolve_relative_path(
+    state: State<'_, AppRuntimeState>,
+    from_note_path: String,
+    relative_path: String,
+) -> Result<String, FoliaError> {
+    let trimmed = relative_path.trim();
+    let cleaned = trimmed
+        .strip_prefix("file:///")
+        .or_else(|| trimmed.strip_prefix("file://"))
+        .unwrap_or(trimmed);
+
+    // Strip query / hash suffixes (e.g. `img.png?v=1#center`)
+    let no_frag = cleaned
+        .split_once('#')
+        .map(|(p, _)| p)
+        .unwrap_or(cleaned)
+        .split_once('?')
+        .map(|(p, _)| p)
+        .unwrap_or(cleaned);
+
+    let normalized_rel = no_frag.replace('/', std::path::MAIN_SEPARATOR_STR);
+    let candidate_path = Path::new(&normalized_rel);
+
     let note = Path::new(&from_note_path);
     let doc_dir = note
         .parent()
         .ok_or_else(|| FoliaError::InvalidPath(from_note_path.clone()))?;
-    let joined = doc_dir.join(relative_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+
+    // Handle absolute Windows/Unix paths directly, and strip leading slash for vault-relative paths (e.g. `/images/a.png`)
+    let joined = if candidate_path.is_absolute() && !normalized_rel.starts_with(std::path::MAIN_SEPARATOR) {
+        candidate_path.to_path_buf()
+    } else if let Some(stripped) = no_frag.strip_prefix('/') {
+        doc_dir.join(stripped.replace('/', std::path::MAIN_SEPARATOR_STR))
+    } else {
+        doc_dir.join(&normalized_rel)
+    };
+
+    if joined.is_file() {
+        let resolved = canonicalize_clean(&joined).unwrap_or_else(|_| normalize_lexical(&joined));
+        return Ok(path_to_string(&resolved));
+    }
+
+    // Fallback to the exact same Obsidian/Folia asset resolver used by `folia-asset://` protocol
+    let mut roots = state.workspace_roots.read().clone();
+    for s in state.standalone_roots.read().iter() {
+        if !roots.contains(s) {
+            roots.push(s.clone());
+        }
+    }
+    if let Some(found) = crate::protocol::resolve_asset_path(&joined, Some(&from_note_path), &roots) {
+        return Ok(path_to_string(&found));
+    }
+
     let resolved = canonicalize_clean(&joined).unwrap_or_else(|_| normalize_lexical(&joined));
     Ok(path_to_string(&resolved))
 }
@@ -650,34 +727,43 @@ pub fn list_recovery_drafts(state: State<'_, AppRuntimeState>) -> Result<Vec<Rec
 }
 
 #[tauri::command]
-pub fn export_html_file(target_path: String, html: String) -> Result<(), FoliaError> {
-    fs::write_atomic(Path::new(&target_path), html.as_bytes())?;
-    Ok(())
+pub async fn export_html_file(target_path: String, html: String) -> Result<(), FoliaError> {
+    run_blocking_io(move || {
+        fs::write_atomic(Path::new(&target_path), html.as_bytes())?;
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn save_binary_file(target_path: String, base64_data: String) -> Result<(), FoliaError> {
-    let clean_b64 = base64_data
-        .split_once(",")
-        .map(|(_, b)| b)
-        .unwrap_or(&base64_data);
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(clean_b64.trim())
-        .map_err(|e| FoliaError::InvalidPath(format!("无效二进制数据: {e}")))?;
-    fs::write_atomic(Path::new(&target_path), &bytes)?;
-    Ok(())
+pub async fn save_binary_file(target_path: String, base64_data: String) -> Result<(), FoliaError> {
+    run_blocking_io(move || {
+        let clean_b64 = base64_data
+            .split_once(",")
+            .map(|(_, b)| b)
+            .unwrap_or(&base64_data);
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(clean_b64.trim())
+            .map_err(|e| FoliaError::InvalidPath(format!("无效二进制数据: {e}")))?;
+        fs::write_atomic(Path::new(&target_path), &bytes)?;
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn read_binary_base64(path: String) -> Result<String, FoliaError> {
-    let canon = canonicalize_clean(Path::new(&path))?;
-    let bytes = std::fs::read(&canon)?;
-    let mime = mime_guess::from_path(&canon)
-        .first_or_octet_stream()
-        .essence_str()
-        .to_string();
-    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Ok(format!("data:{mime};base64,{encoded}"))
+pub async fn read_binary_base64(path: String) -> Result<String, FoliaError> {
+    run_blocking_io(move || {
+        let canon = canonicalize_clean(Path::new(&path))?;
+        let bytes = std::fs::read(&canon)?;
+        let mime = mime_guess::from_path(&canon)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_string();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Ok(format!("data:{mime};base64,{encoded}"))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -802,7 +888,7 @@ pub fn quit_app(app: AppHandle, state: State<'_, AppRuntimeState>) {
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub fn history_save_snapshot(
+pub async fn history_save_snapshot(
     state: State<'_, AppRuntimeState>,
     path: String,
     content: String,
@@ -811,51 +897,60 @@ pub fn history_save_snapshot(
     max_snapshots: usize,
     force: bool,
 ) -> Result<Option<HistoryEntryMeta>, FoliaError> {
-    history::save_snapshot(
-        &state.app_data_dir,
-        &path,
-        &content,
-        &reason,
-        min_interval_secs,
-        max_snapshots,
-        force,
-    )
+    let app_data_dir = state.app_data_dir.clone();
+    run_blocking_io(move || {
+        history::save_snapshot(
+            &app_data_dir,
+            &path,
+            &content,
+            &reason,
+            min_interval_secs,
+            max_snapshots,
+            force,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn history_list(
+pub async fn history_list(
     state: State<'_, AppRuntimeState>,
     path: String,
 ) -> Result<Vec<HistoryEntryMeta>, FoliaError> {
-    history::list_snapshots(&state.app_data_dir, &path)
+    let app_data_dir = state.app_data_dir.clone();
+    run_blocking_io(move || history::list_snapshots(&app_data_dir, &path)).await
 }
 
 #[tauri::command]
-pub fn history_read(
+pub async fn history_read(
     state: State<'_, AppRuntimeState>,
     path: String,
     id: String,
 ) -> Result<String, FoliaError> {
-    history::read_snapshot(&state.app_data_dir, &path, &id)
+    let app_data_dir = state.app_data_dir.clone();
+    run_blocking_io(move || history::read_snapshot(&app_data_dir, &path, &id)).await
 }
 
 #[tauri::command]
-pub fn history_delete_entry(
+pub async fn history_delete_entry(
     state: State<'_, AppRuntimeState>,
     path: String,
     id: String,
 ) -> Result<(), FoliaError> {
-    history::delete_snapshot(&state.app_data_dir, &path, &id)
+    let app_data_dir = state.app_data_dir.clone();
+    run_blocking_io(move || history::delete_snapshot(&app_data_dir, &path, &id)).await
 }
 
 #[tauri::command]
-pub fn history_stats(state: State<'_, AppRuntimeState>) -> HistoryStats {
-    history::get_history_stats(&state.app_data_dir)
+pub async fn history_stats(state: State<'_, AppRuntimeState>) -> Result<HistoryStats, FoliaError> {
+    let app_data_dir = state.app_data_dir.clone();
+    run_blocking_io(move || Ok(history::get_history_stats(&app_data_dir))).await
 }
 
 #[tauri::command]
-pub fn history_clear_all(state: State<'_, AppRuntimeState>) -> Result<usize, FoliaError> {
-    history::clear_all_history(&state.app_data_dir)
+pub async fn history_clear_all(state: State<'_, AppRuntimeState>) -> Result<usize, FoliaError> {
+    let app_data_dir = state.app_data_dir.clone();
+    run_blocking_io(move || history::clear_all_history(&app_data_dir)).await
 }
 
 fn clean_windows_font_family(raw_part: &str) -> Option<String> {
@@ -1037,8 +1132,8 @@ fn enumerate_installed_fonts() -> Vec<String> {
 }
 
 #[tauri::command]
-pub fn list_system_fonts() -> Vec<String> {
-    enumerate_installed_fonts()
+pub async fn list_system_fonts() -> Result<Vec<String>, FoliaError> {
+    run_blocking_io(|| Ok(enumerate_installed_fonts())).await
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -1,5 +1,33 @@
 # 更新日志 (Changelog)
 
+## v0.2.4
+
+### ✨ 新增功能
+- **Markdown 表格支持单元格合并与右键快捷编辑**：
+  - **手写合并语法**：支持在表格单元格中使用 `<` 向左合并（`colspan`）、`^` 向上合并（`rowspan`），以及 `\<` / `\^` 转义显示字面符号；实时预览、源码预览栏与 HTML / PDF / Word 导出四处渲染完全一致。
+  - **实时预览表格右键菜单**：在实时预览表格任意单元格右键即可一键执行 **向右合并、向下合并、取消合并**，以及 **上方/下方插入行、左侧/右侧插入列、删除当前行/列**，操作直接回写标准 Markdown 并支持 `Ctrl+Z` 撤销。
+
+### 🔒 安全与架构优化
+- **Markdown 渲染全面接入 `DOMPurify` 安全消毒**：为源码右侧预览栏、实时预览 `<details>` 折叠块及导出/打印渲染接入 `DOMPurify` HTML 消毒，彻底拦截 `<script>`、`on*` 事件属性、`javascript:` 协议、`<iframe>`、`<svg onload>` 与恶意样式等 XSS 载荷，同时完整保留 `<details>`、`<mark>`、`<center>`、`<kbd>`、锚点 `id`/`name`、任务复选框与安全配色样式。
+- **统一全应用 Markdown 解析器至 `markdown-it`**：源码预览栏与 `<details>` 渲染全部切换为与导出共享的 `markdown-it` 实例（含脚注/高亮/下划线/上下标/任务列表插件），彻底消除对 `marked` 间接传递依赖的风险并统一预览与导出渲染效果。
+
+### ⚡ 性能与冷启动优化
+- **修复 Mermaid 在冷启动时被错误预加载的问题**：移除 `vite.config.ts` 中 `mermaid` 与 `katex` 的冗余 `manualChunks` 配置，恢复真正的按需动态懒加载，冷启动入口减少约 740 KB 预加载体积。
+- **终端与设置/历史/对比/快速跳转弹窗改为按需懒加载**：`TerminalPane`（含 `xterm.js`）、`SettingsModal`（含使用手册）、`HistoryModal`、`DiffModal`、`QuickOpenModal` 全面切换为 `defineAsyncComponent` + `v-if` 按需加载，显著降低首屏 JS 解析与内存占用，并在首次打开时完整触发初始化逻辑。
+- **KaTeX 字体仅保留 `woff2`**：通过 Vite 预处理插件剔除 KaTeX `@font-face` 中的旧版 `.woff` / `.ttf` 字体回退，构建产物减少约 800 KB 冗余静态资源。
+- **Rust 文件 I/O 命令全面异步化**：将 `scan_workspace`、`read_file`、`save_file`、文件增删改移、`list_attachments`、导出读写、`history_*` 与系统字体枚举等同步命令改为 `async` + `tokio::task::spawn_blocking`，大笔记库或网络盘/云盘同步场景不再阻塞主线程界面。
+- **实时预览块级装饰缓存优化**：`livePreview.ts` 的 `createBlockWidgetsField` 改为仅在文档内容、模式或路径变化时扫描代码块/公式/表格/`<details>` 位置并缓存装饰实例；光标移动与选区变化时直接复用缓存，光标未进出块级区域时零重算。
+- **目录大纲编辑解析增加 150ms 防抖**：`MarkdownEditor.vue` 在打开/切换文档时仍即时生成大纲，连续键入时对 `extractOutline` 增加 150ms 防抖，降低长文档打字开销。
+- **修复自动保存/手动保存触发整库递归重扫的问题**：在 Rust 文件监听器（`watcher/mod.rs`）中将 `SelfWriteGuard` 自写判定提前至目录树变更收集之前，应用自身保存文件不再触发无意义的 `fs:tree-changed` 整库扫描。
+- **优化大笔记库文件树响应开销**：在 `workspace.ts` 中对扫描和排序过滤后的目录树应用 `markRaw()`，避免 Vue 对成千上万个文件节点做深层响应式 Proxy 包装。
+
+### 🐛 问题修复
+- **修复 Windows 任务管理器第二行窗口子项图标发花/带噪点的问题**：主窗口初始化时改为直接通过 Win32 `LoadImageW` 从 `.exe` 内嵌多尺寸 `icon.ico` 按系统 DPI 精准加载 `ICON_SMALL` / `ICON_BIG` 并通过 `WM_SETICON` 赋给主窗口，窗口小图标与进程图标保持一致清晰。
+- **修复导出 HTML / Word 时本地图片丢失或无法内嵌的问题**：`resolve_relative_path` 复用 `folia-asset://` 的 Obsidian/Folia 附件兜底查找（`_resources` / `assets` / `images` / 工作区根与父目录 / `.obsidian/app.json`），兼容带空格的 `![[...]]` 与普通 Markdown 图片路径、Windows 盘符绝对路径及 `file://`、路径 `?`/`#`/`&amp;`/`%`，并为独立 HTML 添加 `no-referrer` 避免外链防盗链白图。
+- **修复 PDF 导出出现全黑背景的问题**：打印样式 `@media print` 强制重置 `color-scheme: light !important` 与 `@page` 白色底色、彻底隐藏 `body` 下除打印容器外的全部弹窗/遮罩层，并取消对 KaTeX 公式内部 SVG 的 `height: auto !important` 覆盖（避免公式 SVG 异常撑大成黑色块）。
+
+---
+
 ## v0.2.3
 
 ### ✨ 稳定性与体验优化

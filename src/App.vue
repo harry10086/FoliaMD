@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { RotateCcw, X, Sun, Moon, Minus, Square } from "lucide-vue-next";
 import Sidebar from "@/components/Sidebar.vue";
 import EditorPaneView from "@/components/EditorPaneView.vue";
-import SettingsModal from "@/components/SettingsModal.vue";
-import QuickOpenModal from "@/components/QuickOpenModal.vue";
-import DiffModal from "@/components/DiffModal.vue";
-import HistoryModal from "@/components/HistoryModal.vue";
 import GlobalTooltip from "@/components/GlobalTooltip.vue";
 import { tabDragState } from "@/core/ui/tabDrag";
+
+const SettingsModal = defineAsyncComponent(() => import("@/components/SettingsModal.vue"));
+const QuickOpenModal = defineAsyncComponent(() => import("@/components/QuickOpenModal.vue"));
+const DiffModal = defineAsyncComponent(() => import("@/components/DiffModal.vue"));
+const HistoryModal = defineAsyncComponent(() => import("@/components/HistoryModal.vue"));
 import { ipc, isTauriRuntime, parseIpcError } from "@/core/ipc/client";
 import {
   getEffectiveShortcuts,
@@ -21,7 +22,6 @@ import { checkGithubUpdate } from "@/core/update/updater";
 import { useSettingsStore, registerConfigPersistHook } from "@/stores/settings";
 import { useWorkspaceStore, isValidSortOrder, type SortOrder } from "@/stores/workspace";
 import { useTabsStore, type SavedWorkspaceLayout } from "@/stores/tabs";
-import { destroyAllTerminalInstances } from "@/core/terminal/terminalRegistry";
 import { useI18n } from "@/core/i18n";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -843,7 +843,9 @@ onBeforeUnmount(() => {
   unlistenOpenFiles?.();
   unlistenDragDrop?.();
   unlistenWinResize?.();
-  destroyAllTerminalInstances();
+  if (tabsStore.allOpenTabs.some((t) => t.kind === "terminal")) {
+    void import("@/core/terminal/terminalRegistry").then((m) => m.destroyAllTerminalInstances());
+  }
   void persistFullConfig();
 });
 </script>
@@ -985,10 +987,10 @@ onBeforeUnmount(() => {
       </main>
     </div>
 
-    <SettingsModal :open="settingsOpen" @close="settingsOpen = false; persistFullConfig()" />
-    <QuickOpenModal :open="quickOpenVisible" @close="quickOpenVisible = false" />
-    <DiffModal />
-    <HistoryModal />
+    <SettingsModal v-if="settingsOpen" :open="settingsOpen" @close="settingsOpen = false; persistFullConfig()" />
+    <QuickOpenModal v-if="quickOpenVisible" :open="quickOpenVisible" @close="quickOpenVisible = false" />
+    <DiffModal v-if="tabsStore.diffState.open" />
+    <HistoryModal v-if="tabsStore.historyModalTabId" />
     <GlobalTooltip />
 
     <Teleport to="body">

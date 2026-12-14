@@ -30,7 +30,7 @@ watch(() => props.open, async (val) => {
     await nextTick();
     inputRef.value?.focus();
   }
-});
+}, { immediate: true });
 watch(query, () => { activeIndex.value = 0; });
 
 function onKeyDown(e: KeyboardEvent) {

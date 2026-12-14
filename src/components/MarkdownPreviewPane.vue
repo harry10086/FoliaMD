@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref, watch } from "vue";
 import { X } from "lucide-vue-next";
-import { marked } from "marked";
 import { resolveImageSrc, parseAbbreviationDef } from "@/core/markdown/livePreview";
+import { getPreviewMarkdownIt } from "@/core/markdown/markdownItInstance";
+import { sanitizeMarkdownHtml } from "@/core/markdown/sanitize";
 import { highlightCodeBlock } from "@/core/markdown/codeHighlighter";
 import { HEADING_CUSTOM_ID_RE, slugifyHeading } from "@/core/markdown/outline";
 import { attachMermaidExportToolbar } from "@/core/export/mermaidExport";
@@ -62,13 +63,6 @@ function preprocessMarkdown(raw: string): string {
     const label = alias && String(alias).trim() ? String(alias).trim() : cleanAnchor;
     return `[${label}](#${encodeURIComponent(cleanAnchor)})`;
   });
-  // Highlight ==text==, underline ++text++, sub/sup, and footnotes
-  text = text.replace(/==([^=\n]+)==/g, "<mark>$1</mark>");
-  text = text.replace(/\+\+([^+\n]+)\+\+/g, "<u>$1</u>");
-  text = text.replace(/(?<!~)~([^~\s][^~\n]*?)~(?!~)/g, "<sub>$1</sub>");
-  text = text.replace(/\^([^^\s][^^\n]*?)\^/g, "<sup>$1</sup>");
-  text = text.replace(/\[\^([^\]\s]+)\]:/g, '<span class="cm-md-footnote-def">$1</span>');
-  text = text.replace(/\[\^([^\]\s]+)\](?!:)/g, '<sup class="cm-md-footnote-ref">$1</sup>');
 
   // Apply abbreviations to plain text outside fenced blocks / inline code
   if (abbrs.size > 0) {
@@ -94,8 +88,8 @@ function preprocessMarkdown(raw: string): string {
 
 async function renderPreview() {
   const pre = preprocessMarkdown(props.content);
-  const rawHtml = await marked.parse(pre, { gfm: true, breaks: true });
-  renderedHtml.value = rawHtml;
+  const rawHtml = getPreviewMarkdownIt().render(pre);
+  renderedHtml.value = sanitizeMarkdownHtml(rawHtml);
   await nextTick();
   await enhanceRenderedDom();
 }
@@ -481,25 +475,28 @@ onMounted(() => {
   margin: 2px 0 0;
 }
 .preview-article :deep(table) {
-  border-collapse: separate;
-  border-spacing: 0;
+  border-collapse: collapse;
+  border-style: hidden;
   width: 100%;
   margin: 12px 0;
   font-size: 0.94em;
-  border: 1px solid var(--border-color);
+  box-shadow: 0 0 0 1px var(--border-color);
   border-radius: 8px;
   overflow: hidden;
 }
 .preview-article :deep(th),
 .preview-article :deep(td) {
-  border-bottom: 1px solid var(--border-color);
-  border-right: 1px solid var(--border-color);
+  border: 1px solid var(--border-color);
   padding: 9px 14px;
   text-align: left;
   white-space: normal;
   word-break: break-word;
   overflow-wrap: break-word;
   vertical-align: top;
+}
+.preview-article :deep(th[rowspan]),
+.preview-article :deep(td[rowspan]) {
+  vertical-align: middle;
 }
 .preview-article :deep(th[align="center"]),
 .preview-article :deep(td[align="center"]) {
@@ -508,13 +505,6 @@ onMounted(() => {
 .preview-article :deep(th[align="right"]),
 .preview-article :deep(td[align="right"]) {
   text-align: right;
-}
-.preview-article :deep(th:last-child),
-.preview-article :deep(td:last-child) {
-  border-right: none;
-}
-.preview-article :deep(tbody tr:last-child td) {
-  border-bottom: none;
 }
 .preview-article :deep(th) {
   background: color-mix(in srgb, var(--bg-base) 75%, var(--bg-hover));

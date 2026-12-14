@@ -49,6 +49,79 @@ fn force_focus_window(window: &tauri::WebviewWindow) {
     let _ = window.set_always_on_top(false);
 }
 
+#[cfg(target_os = "windows")]
+fn apply_native_exe_window_icon(window: &tauri::WebviewWindow) {
+    use std::ffi::c_void;
+
+    const IMAGE_ICON: u32 = 1;
+    const LR_SHARED: u32 = 0x8000;
+    const WM_SETICON: u32 = 0x0080;
+    const ICON_SMALL: usize = 0;
+    const ICON_BIG: usize = 1;
+    const SM_CXICON: i32 = 11;
+    const SM_CYICON: i32 = 12;
+    const SM_CXSMICON: i32 = 49;
+    const SM_CYSMICON: i32 = 50;
+    const IDI_APPLICATION_RES: usize = 32512;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSystemMetrics(n_index: i32) -> i32;
+        fn LoadImageW(
+            h_inst: *mut c_void,
+            name: *const u16,
+            r#type: u32,
+            cx: i32,
+            cy: i32,
+            fu_load: u32,
+        ) -> *mut c_void;
+        fn SendMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+    }
+
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    let hwnd_ptr = hwnd.0 as *mut c_void;
+    unsafe {
+        let h_inst = GetModuleHandleW(std::ptr::null());
+        if h_inst.is_null() {
+            return;
+        }
+        let sm_cx = GetSystemMetrics(SM_CXSMICON).max(16);
+        let sm_cy = GetSystemMetrics(SM_CYSMICON).max(16);
+        let big_cx = GetSystemMetrics(SM_CXICON).max(32);
+        let big_cy = GetSystemMetrics(SM_CYICON).max(32);
+
+        let load_res = |cx: i32, cy: i32| -> *mut c_void {
+            let icon = LoadImageW(
+                h_inst,
+                IDI_APPLICATION_RES as *const u16,
+                IMAGE_ICON,
+                cx,
+                cy,
+                LR_SHARED,
+            );
+            if !icon.is_null() {
+                return icon;
+            }
+            LoadImageW(h_inst, 1usize as *const u16, IMAGE_ICON, cx, cy, LR_SHARED)
+        };
+
+        let small_icon = load_res(sm_cx, sm_cy);
+        if !small_icon.is_null() {
+            SendMessageW(hwnd_ptr, WM_SETICON, ICON_SMALL, small_icon as isize);
+        }
+        let big_icon = load_res(big_cx, big_cy);
+        if !big_icon.is_null() {
+            SendMessageW(hwnd_ptr, WM_SETICON, ICON_BIG, big_icon as isize);
+        }
+    }
+}
+
 fn restore_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let should_maximize = app
@@ -271,7 +344,9 @@ pub fn run() {
                     let _ = std::fs::create_dir_all(webview_dir);
                     wb = wb.data_directory(webview_dir.clone());
                 }
-                wb.build()?;
+                let win = wb.build()?;
+                #[cfg(target_os = "windows")]
+                apply_native_exe_window_icon(&win);
             }
 
             let state = app.state::<AppRuntimeState>();

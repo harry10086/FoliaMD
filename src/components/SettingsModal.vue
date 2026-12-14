@@ -235,7 +235,8 @@ watch(
         }
       }
     }
-  }
+  },
+  { immediate: true }
 );
 
 // Shortcut recording state

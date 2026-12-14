@@ -1090,10 +1090,7 @@ function mountEditor() {
           const text = update.state.doc.toString();
           tabsStore.updateTabContent(props.tab.id, text);
           if (enableMarkdownFeatures) {
-            const nextOutline = extractOutline(text);
-            docHeadings.value = nextOutline;
-            emit("outline-change", nextOutline);
-            updateStickyHeadings();
+            scheduleOutlineUpdate(text);
           }
         }
         if (enableMarkdownFeatures) {
@@ -1212,7 +1209,27 @@ onActivated(() => {
   }
 });
 
+let outlineDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+function cancelPendingOutlineUpdate() {
+  if (outlineDebounceTimer !== null) {
+    clearTimeout(outlineDebounceTimer);
+    outlineDebounceTimer = null;
+  }
+}
+function scheduleOutlineUpdate(text: string) {
+  cancelPendingOutlineUpdate();
+  outlineDebounceTimer = setTimeout(() => {
+    outlineDebounceTimer = null;
+    if (!view) return;
+    const nextOutline = extractOutline(text);
+    docHeadings.value = nextOutline;
+    emit("outline-change", nextOutline);
+    updateStickyHeadings();
+  }, 150);
+}
+
 onBeforeUnmount(() => {
+  cancelPendingOutlineUpdate();
   dismissPasteAs();
   if (view) {
     const dom = view.scrollDOM;
@@ -1237,6 +1254,7 @@ watch(() => props.tab.content, (newVal) => {
   const cursor = Math.min(view.state.selection.main.head, newVal.length);
   view.dispatch({ changes: { from: 0, to: cur.length, insert: newVal }, selection: { anchor: cursor } });
   suppressDocChange = false;
+  cancelPendingOutlineUpdate();
   const allowOutline =
     props.tab.kind === "markdown" && !props.tab.isLarge && !/\.txt$/i.test(props.tab.name);
   const nextOutline = allowOutline ? extractOutline(newVal) : [];

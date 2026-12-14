@@ -18,6 +18,9 @@ import {
   formatMissingImageLabel,
 } from "@/core/markdown/livePreview";
 import { buildWordDocument } from "@/core/export/exporter";
+import { getPreviewMarkdownIt } from "@/core/markdown/markdownItInstance";
+import { sanitizeMarkdownHtml } from "@/core/markdown/sanitize";
+import { applyTableEditAction, computeTableCellSpans, parseMarkdownTable } from "@/core/markdown/tableUtils";
 import {
   parseSvgViewBoxDimensions,
   prepareMermaidSvgString,
@@ -1102,5 +1105,99 @@ colors:
     expect(resolveFolderTemplate("D:\\Notes\\Work\\Scratch", bindings)).toBeNull();
     expect(resolveFolderTemplate("D:\\Notes\\Work\\Scratch\\Sub", bindings)).toBeNull();
     expect(resolveFolderTemplate("D:\\Notes\\Personal", bindings)).toBeNull();
+  });
+
+  it("sanitizes XSS payloads while preserving legitimate Markdown/HTML features", () => {
+    const maliciousMd = [
+      "<script>window.__pwned = 1</script>",
+      `<img src="x" onerror="alert(1)">`,
+      `<a href="javascript:alert(2)">bad link</a>`,
+      `<svg onload="alert(3)"></svg>`,
+      `<iframe src="https://evil.example"></iframe>`,
+      `==高亮== ++下划线++ <a id="ok-anchor"></a>`,
+      `<details open><summary>Fold</summary>\n\n内部文本\n\n</details>`,
+    ].join("\n\n");
+
+    const rendered = getPreviewMarkdownIt().render(maliciousMd);
+    const clean = sanitizeMarkdownHtml(rendered);
+
+    expect(clean).not.toMatch(/<script/i);
+    expect(clean).not.toMatch(/onerror\s*=/i);
+    expect(clean).not.toMatch(/onload\s*=/i);
+    expect(clean).not.toMatch(/javascript:/i);
+    expect(clean).not.toMatch(/<iframe/i);
+    expect(clean).not.toMatch(/<svg/i);
+    expect(clean).toContain("<details");
+    expect(clean).toContain("<summary>");
+    expect(clean).toContain("<mark>高亮</mark>");
+    expect(clean).toContain("<ins>下划线</ins>");
+    expect(clean).toContain('id="ok-anchor"');
+  });
+
+  it("supports GFM table cell merge (< / ^), escaping (\\< / \\^), and right-click edit actions", () => {
+    const md = [
+      "| 分类 | 指标 A | < |",
+      "| --- | :---: | ---: |",
+      "| 前端 | Vue | CM6 |",
+      "| ^ | < | 编辑器 |",
+      "| 后端 | \\< | \\^ |",
+    ].join("\n");
+
+    const parsed = parseMarkdownTable(md)!;
+    const headerSpans = computeTableCellSpans([parsed.headers])[0];
+    expect(headerSpans[1].colspan).toBe(2);
+    expect(headerSpans[2].hidden).toBe(true);
+
+    const bodySpans = computeTableCellSpans(parsed.rows);
+    // Row 0 col 0 has `^` below it -> rowspan 2; Row 1 col 1 is `<` after `^` so stays standalone unless rect matches
+    expect(bodySpans[0][0].rowspan).toBe(2);
+    expect(bodySpans[1][0].hidden).toBe(true);
+    expect(bodySpans[2][1].displayText).toBe("<");
+    expect(bodySpans[2][2].displayText).toBe("^");
+
+    // 2x2 rectangular merge via markdown-it rendering
+    const rectMd = [
+      "| H1 | H2 | H3 |",
+      "| --- | --- | --- |",
+      "| A | < | C |",
+      "| ^ | ^ | D |",
+    ].join("\n");
+    const html = sanitizeMarkdownHtml(getPreviewMarkdownIt().render(rectMd));
+    expect(html).toContain('colspan="2"');
+    expect(html).toContain('rowspan="2"');
+    expect(html).toContain(">A</td>");
+    expect(html).toContain(">C</td>");
+    expect(html).toContain(">D</td>");
+
+    // Right-click edit actions: merge right -> merge down -> unmerge -> insert/delete row & col
+    const base = [
+      "| A | B | C |",
+      "| --- | --- | --- |",
+      "| 1 | 2 | 3 |",
+      "| 4 | 5 | 6 |",
+    ].join("\n");
+
+    const mergedRight = applyTableEditAction(base, "body", 0, 0, "mergeRight")!;
+    expect(mergedRight).toContain("| 1 2 | < | 3 |");
+
+    const merged2x2 = applyTableEditAction(mergedRight, "body", 0, 0, "mergeDown")!;
+    expect(merged2x2).toContain("| 1 2 4 5 | < | 3 |");
+    expect(merged2x2).toContain("| ^ | ^ | 6 |");
+
+    const unmerged = applyTableEditAction(merged2x2, "body", 0, 0, "unmerge")!;
+    expect(unmerged).toContain("| 1 2 4 5 |  | 3 |");
+    expect(unmerged).toContain("|  |  | 6 |");
+
+    const insertedRow = applyTableEditAction(base, "body", 0, 0, "insertRowBelow")!;
+    expect(insertedRow.split("\n")).toHaveLength(5);
+
+    const insertedCol = applyTableEditAction(base, "header", 0, 1, "insertColRight")!;
+    expect(parseMarkdownTable(insertedCol)!.headers).toHaveLength(4);
+
+    const deletedRow = applyTableEditAction(base, "body", 0, 0, "deleteRow")!;
+    expect(parseMarkdownTable(deletedRow)!.rows).toHaveLength(1);
+
+    const deletedCol = applyTableEditAction(base, "body", 0, 1, "deleteCol")!;
+    expect(parseMarkdownTable(deletedCol)!.headers).toEqual(["A", "C"]);
   });
 });

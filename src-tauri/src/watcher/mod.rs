@@ -121,12 +121,11 @@ impl WatcherService {
                         continue;
                     }
 
-                    tree_paths.push(path_str.clone());
-
                     if canonical.exists() {
                         if canonical.is_file() {
                             if let Ok(disk_hash) = compute_disk_hash(&canonical) {
                                 if guard.is_self_write(&path_str, &disk_hash) {
+                                    // Skip both file-changed and tree-changed events for our own saves
                                     continue;
                                 }
                                 let mtime_ms = fs::metadata(&canonical)
@@ -135,7 +134,7 @@ impl WatcherService {
                                 let _ = app.emit(
                                     "fs:file-changed",
                                     ExternalFileEvent {
-                                        path: path_str,
+                                        path: path_str.clone(),
                                         kind: "modified".to_string(),
                                         hash: Some(disk_hash),
                                         mtime_ms,
@@ -143,7 +142,9 @@ impl WatcherService {
                                 );
                             }
                         }
+                        tree_paths.push(path_str);
                     } else {
+                        tree_paths.push(path_str.clone());
                         let _ = app.emit(
                             "fs:file-changed",
                             ExternalFileEvent {

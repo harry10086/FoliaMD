@@ -1,12 +1,7 @@
-import MarkdownIt from "markdown-it";
-import footnotePlugin from "markdown-it-footnote";
-import markPlugin from "markdown-it-mark";
-import insPlugin from "markdown-it-ins";
-import subPlugin from "markdown-it-sub";
-import supPlugin from "markdown-it-sup";
-import taskListsPlugin from "markdown-it-task-lists";
 import { ipc } from "@/core/ipc/client";
 import { resolveImageSrc } from "@/core/markdown/livePreview";
+import { getExportMarkdownIt } from "@/core/markdown/markdownItInstance";
+import { sanitizeMarkdownHtml } from "@/core/markdown/sanitize";
 
 const EMOJI_MAP: Record<string, string> = {
   rocket: "🚀",
@@ -30,11 +25,34 @@ function stripFrontmatter(md: string): string {
 }
 
 function preprocessExtendedSyntax(md: string): string {
+  // Wrap Obsidian wikilink image targets in `<...>` so paths containing spaces parse as <img> in markdown-it
   let out = md.replace(/!\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (_m, target, alt) => {
     const cleanTarget = String(target).trim();
     const label = alt ? String(alt).trim() : cleanTarget;
-    return `![${label}](${cleanTarget})`;
+    return `![${label}](<${cleanTarget}>)`;
   });
+  // Wrap standard Markdown image destinations containing unescaped spaces in `<...>` (skipping fenced code blocks)
+  const lines = out.split(/\r?\n/);
+  let inFence = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*(?:```|~~~)/.test(lines[i])) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence && lines[i].includes("![")) {
+      lines[i] = lines[i].replace(/!\[([^\]]*)\]\(([^)<>\n]+)\)/g, (full, alt: string, dest: string) => {
+        const trimmed = dest.trim();
+        if (!trimmed || !/\s/.test(trimmed)) return full;
+        // Preserve optional Markdown image title: `path/to/img.png "title"`
+        const titleMatch = trimmed.match(/^(.+?)\s+("[^"]*"|'[^']*')$/);
+        if (titleMatch) {
+          return `![${alt}](<${titleMatch[1].trim()}> ${titleMatch[2]})`;
+        }
+        return `![${alt}](<${trimmed}>)`;
+      });
+    }
+  }
+  out = lines.join("\n");
   out = out.replace(/:([a-z0-9_+-]+):/g, (full, name) => EMOJI_MAP[name] ?? full);
   out = out.replace(
     /^> \[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(.*)\n((?:>.*\n?)*)/gim,
@@ -52,30 +70,34 @@ export async function renderMarkdownToHtmlFragment(
   notePath: string | null,
   embedLocalImagesAsBase64 = false
 ): Promise<string> {
-  const md = new MarkdownIt({ html: true, linkify: true, typographer: true })
-    .use(footnotePlugin)
-    .use(markPlugin)
-    .use(insPlugin)
-    .use(subPlugin)
-    .use(supPlugin)
-    .use(taskListsPlugin, { enabled: false, label: true });
+  const md = getExportMarkdownIt();
 
   let source = preprocessExtendedSyntax(stripFrontmatter(rawMarkdown));
+  const katexSlots: string[] = [];
 
   if (source.includes("$")) {
     const katex = (await import("katex")).default;
     source = source.replace(/\$\$\s*\n([\s\S]+?)\n\s*\$\$/g, (_m, tex: string) => {
-      return `<div class="katex-block">${katex.renderToString(tex.trim(), {
-        displayMode: true,
-        throwOnError: false,
-      })}</div>`;
+      const idx = katexSlots.push(
+        `<div class="katex-block">${katex.renderToString(tex.trim(), {
+          displayMode: true,
+          throwOnError: false,
+        })}</div>`
+      ) - 1;
+      return `FOLIAKATEXSLOT${idx}END`;
     });
     source = source.replace(/(?<!\$)\$([^$\n]+)\$(?!\$)/g, (_m, tex: string) => {
-      return katex.renderToString(tex.trim(), { displayMode: false, throwOnError: false });
+      const idx = katexSlots.push(
+        katex.renderToString(tex.trim(), { displayMode: false, throwOnError: false })
+      ) - 1;
+      return `FOLIAKATEXSLOT${idx}END`;
     });
   }
 
-  let html = md.render(source);
+  let html = sanitizeMarkdownHtml(md.render(source));
+  if (katexSlots.length > 0) {
+    html = html.replace(/FOLIAKATEXSLOT(\d+)END/g, (_m, idxStr: string) => katexSlots[Number(idxStr)] ?? "");
+  }
 
   if (html.includes('class="language-mermaid"')) {
     const mermaid = (await import("mermaid")).default;
@@ -98,22 +120,30 @@ export async function renderMarkdownToHtmlFragment(
   }
 
   if (notePath) {
-    const imgRe = /<img\s+([^>]*?)src="([^"]+)"([^>]*?)>/gi;
+    const imgRe = /<img\s+([^>]*?)src=(["'])([^"']+)\2([^>]*?)>/gi;
     const imgMatches = [...html.matchAll(imgRe)];
     for (const m of imgMatches) {
-      const rawSrc = m[2];
-      if (/^(https?:|data:|blob:)/i.test(rawSrc)) continue;
+      const quote = m[2];
+      const rawAttrSrc = m[3];
+      const decodedEntitySrc = rawAttrSrc.replace(/&amp;/g, "&").trim();
+      if (!decodedEntitySrc || /^(https?:|data:|blob:)/i.test(decodedEntitySrc)) continue;
       if (embedLocalImagesAsBase64) {
         try {
-          const abs = await ipc.resolveRelativePath(notePath, decodeURIComponent(rawSrc));
+          let decodedPath = decodedEntitySrc;
+          try {
+            decodedPath = decodeURIComponent(decodedEntitySrc);
+          } catch {
+            // Keep raw string when filename contains a literal `%`
+          }
+          const abs = await ipc.resolveRelativePath(notePath, decodedPath);
           const dataUri = await ipc.readBinaryBase64(abs);
-          html = html.replace(m[0], `<img ${m[1]}src="${dataUri}"${m[3]}>`);
+          html = html.replace(m[0], () => `<img ${m[1]}src=${quote}${dataUri}${quote}${m[4]}>`);
         } catch {
           // keep original
         }
       } else {
-        const assetUrl = resolveImageSrc(rawSrc, notePath);
-        html = html.replace(m[0], `<img ${m[1]}src="${assetUrl}"${m[3]}>`);
+        const assetUrl = resolveImageSrc(decodedEntitySrc, notePath);
+        html = html.replace(m[0], () => `<img ${m[1]}src=${quote}${assetUrl}${quote}${m[4]}>`);
       }
     }
   }
@@ -141,6 +171,7 @@ export async function buildStandaloneHtmlDocument(
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="referrer" content="no-referrer" />
 <title>${title.replace(/</g, "&lt;")}</title>
 <style>
   body { margin: 0; padding: 40px 24px; background: ${bg}; color: ${fg}; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif; line-height: 1.75; }

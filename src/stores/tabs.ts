@@ -10,7 +10,6 @@ import {
   type LineEnding,
   type RecoveryDraft,
 } from "@/core/ipc/client";
-import { destroyTerminalInstance } from "@/core/terminal/terminalRegistry";
 import {
   listUniqueRemoteImageUrls,
   mapRemoteImageUrlsToLines,
@@ -1169,7 +1168,7 @@ export const useTabsStore = defineStore("tabs", () => {
 
     pane.tabs.splice(idx, 1);
     if (tab.kind === "terminal") {
-      destroyTerminalInstance(tab.id);
+      void import("@/core/terminal/terminalRegistry").then((m) => m.destroyTerminalInstance(tab.id));
     }
     if (tab.isExternal) {
       void syncStandaloneRoots();
@@ -1217,7 +1216,7 @@ export const useTabsStore = defineStore("tabs", () => {
             primary.tabs.push(tab);
           }
         } else if (tab.kind === "terminal") {
-          destroyTerminalInstance(tab.id);
+          void import("@/core/terminal/terminalRegistry").then((m) => m.destroyTerminalInstance(tab.id));
         }
       }
     }
@@ -1326,7 +1325,9 @@ export const useTabsStore = defineStore("tabs", () => {
       (t) => t.kind === tab.kind && normPath(t.path) === normPath(tab.path)
     );
     if (existingInTarget) {
-      if (tab.kind === "terminal") destroyTerminalInstance(tab.id);
+      if (tab.kind === "terminal") {
+        void import("@/core/terminal/terminalRegistry").then((m) => m.destroyTerminalInstance(tab.id));
+      }
       targetPane.activeTabId = existingInTarget.id;
     } else {
       tab.paneId = targetPane.id;
@@ -1376,7 +1377,7 @@ export const useTabsStore = defineStore("tabs", () => {
           target.tabs.push(tab);
         }
       } else if (tab.kind === "terminal") {
-        destroyTerminalInstance(tab.id);
+        void import("@/core/terminal/terminalRegistry").then((m) => m.destroyTerminalInstance(tab.id));
       }
     }
 

@@ -252,7 +252,8 @@ watch(
     } else {
       destroyMerge();
     }
-  }
+  },
+  { immediate: true }
 );
 
 watch(viewMode, async (mode) => {

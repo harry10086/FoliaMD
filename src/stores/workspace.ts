@@ -1,5 +1,5 @@
 import { acceptHMRUpdate, defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, markRaw, ref } from "vue";
 import { ipc, isTauriRuntime, type FileNode } from "@/core/ipc/client";
 import { t } from "@/core/i18n";
 import { useSettingsStore } from "./settings";
@@ -287,7 +287,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
         true
       );
       const filtered = q ? filterTreeRecursive(sorted, q) : sorted;
-      return { ...ws, tree: filtered };
+      return { ...ws, tree: filtered ? markRaw(filtered) : null };
     });
   });
 
@@ -567,7 +567,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     if (!ws || !isTauriRuntime()) return true;
     const settings = useSettingsStore();
     try {
-      ws.tree = await ipc.scanWorkspace(ws.id, ws.rootPath, settings.state.showHiddenFiles);
+      const scanned = await ipc.scanWorkspace(ws.id, ws.rootPath, settings.state.showHiddenFiles);
+      ws.tree = markRaw(scanned);
       ws.missing = false;
       notifiedMissingIds.delete(id);
       workspaceRevisions.value = {
