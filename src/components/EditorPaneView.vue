@@ -126,6 +126,22 @@ function toggleMoreMenu(e: MouseEvent) {
 // Independent Source + Preview internal splitter ratio (percentage for left source editor)
 const sourceSplitPct = ref(50);
 let resizingSourceSplit = false;
+const largeSourcePreviewTabs = reactive(new Set<string>());
+const isSourcePreviewActive = computed(() => {
+  const tab = activeTab.value;
+  if (!tab || tab.kind !== "markdown" || tab.editMode !== "source") return false;
+  return tab.isLarge ? largeSourcePreviewTabs.has(tab.id) : settings.state.showSourcePreview;
+});
+function toggleSourcePreview() {
+  const tab = activeTab.value;
+  if (!tab || tab.kind !== "markdown") return;
+  if (tab.isLarge) {
+    if (largeSourcePreviewTabs.has(tab.id)) largeSourcePreviewTabs.delete(tab.id);
+    else largeSourcePreviewTabs.add(tab.id);
+  } else {
+    settings.state.showSourcePreview = !settings.state.showSourcePreview;
+  }
+}
 
 // Tab strip overflow state
 const canScrollLeft = ref(false);
@@ -773,11 +789,11 @@ defineExpose({ pageUp, pageDown, scrollTop, scrollBottom, openFindBar });
             <Code2 v-else :size="15" />
           </button>
           <button
-            v-if="toolbarTier === 'wide' && activeTab.editMode === 'source' && !activeTab.isLarge"
+            v-if="toolbarTier === 'wide' && activeTab.editMode === 'source'"
             class="tb-btn"
-            :class="{ active: settings.state.showSourcePreview }"
-            @click="settings.state.showSourcePreview = !settings.state.showSourcePreview"
-            :data-tip="settings.state.showSourcePreview ? t('editor.hideSourcePreviewTip') : t('editor.showSourcePreviewTip')"
+            :class="{ active: isSourcePreviewActive }"
+            @click="toggleSourcePreview"
+            :data-tip="isSourcePreviewActive ? t('editor.hideSourcePreviewTip') : t('editor.showSourcePreviewTip')"
           >
             <PanelRight :size="15" />
           </button>
@@ -992,14 +1008,14 @@ defineExpose({ pageUp, pageDown, scrollTop, scrollBottom, openFindBar });
       >
         <template v-if="activeTab && activeTab.kind === 'markdown'">
           <button
-            v-if="activeTab.editMode === 'source' && !activeTab.isLarge"
+            v-if="activeTab.editMode === 'source'"
             class="more-menu-item"
-            :class="{ active: settings.state.showSourcePreview }"
-            @click="settings.state.showSourcePreview = !settings.state.showSourcePreview; moreMenuOpen = false"
+            :class="{ active: isSourcePreviewActive }"
+            @click="toggleSourcePreview(); moreMenuOpen = false"
           >
             <PanelRight :size="14" />
             <span class="more-item-label">{{ t("editor.menuSourcePreview") }}</span>
-            <Check v-if="settings.state.showSourcePreview" :size="13" class="more-item-check" />
+            <Check v-if="isSourcePreviewActive" :size="13" class="more-item-check" />
           </button>
           <button
             v-if="toolbarTier === 'narrow'"
@@ -1266,10 +1282,7 @@ defineExpose({ pageUp, pageDown, scrollTop, scrollBottom, openFindBar });
               <div
                 class="source-editor-slot"
                 :style="
-                  activeTab.kind === 'markdown' &&
-                  activeTab.editMode === 'source' &&
-                  !activeTab.isLarge &&
-                  settings.state.showSourcePreview
+                  isSourcePreviewActive
                     ? { flex: `${sourceSplitPct} 1 0%` }
                     : { flex: '1 1 0%' }
                 "
@@ -1288,14 +1301,7 @@ defineExpose({ pageUp, pageDown, scrollTop, scrollBottom, openFindBar });
                 </KeepAlive>
               </div>
 
-              <template
-                v-if="
-                  activeTab.kind === 'markdown' &&
-                  activeTab.editMode === 'source' &&
-                  !activeTab.isLarge &&
-                  settings.state.showSourcePreview
-                "
-              >
+              <template v-if="isSourcePreviewActive">
                 <div
                   class="source-split-resizer"
                   :data-tip="t('editor.sourceSplitTip')"
@@ -1311,7 +1317,7 @@ defineExpose({ pageUp, pageDown, scrollTop, scrollBottom, openFindBar });
                     :note-path="activeTab.path"
                     :scroll-ratio="editorScrollRatio"
                     @image-lightbox="(p) => emit('image-lightbox', p)"
-                    @close="settings.state.showSourcePreview = false"
+                    @close="toggleSourcePreview"
                   />
                 </div>
               </template>

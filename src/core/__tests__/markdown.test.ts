@@ -21,6 +21,7 @@ import { buildWordDocument } from "@/core/export/exporter";
 import { getPreviewMarkdownIt } from "@/core/markdown/markdownItInstance";
 import { sanitizeMarkdownHtml } from "@/core/markdown/sanitize";
 import { applyTableEditAction, computeTableCellSpans, parseMarkdownTable } from "@/core/markdown/tableUtils";
+import { splitMarkdownIntoChunks } from "@/core/markdown/previewChunks";
 import {
   parseSvgViewBoxDimensions,
   prepareMermaidSvgString,
@@ -1199,5 +1200,33 @@ colors:
 
     const deletedCol = applyTableEditAction(base, "body", 0, 1, "deleteCol")!;
     expect(parseMarkdownTable(deletedCol)!.headers).toEqual(["A", "C"]);
+  });
+
+  it("splits large Markdown into chunks without breaking fenced code blocks, math, or tables", () => {
+    const small = "# Small\n\nHello world";
+    expect(splitMarkdownIntoChunks(small)).toHaveLength(1);
+
+    const codeBlock = "```ts\n" + "const x = 1;\n".repeat(400) + "\nconst y = 2;\n```";
+    const section = (n: number) => `## Section ${n}\n\n${"段落内容示例文本。".repeat(2000)}\n\n`;
+    const largeDoc =
+      section(1) +
+      section(2) +
+      codeBlock +
+      "\n\n" +
+      section(3) +
+      section(4) +
+      section(5) +
+      section(6);
+    expect(largeDoc.length).toBeGreaterThan(80 * 1024);
+
+    const chunks = splitMarkdownIntoChunks(largeDoc, 16 * 1024);
+    expect(chunks.length).toBeGreaterThan(2);
+    // Rejoining chunks must preserve the exact document lines
+    expect(chunks.map((c) => c.text).join("\n")).toBe(largeDoc);
+    // Every chunk must have balanced ``` fence markers (no split inside code block)
+    for (const chunk of chunks) {
+      const fenceLines = chunk.text.split("\n").filter((l) => /^```/.test(l.trim())).length;
+      expect(fenceLines % 2).toBe(0);
+    }
   });
 });

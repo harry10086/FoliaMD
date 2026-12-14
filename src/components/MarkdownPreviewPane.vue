@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { X } from "lucide-vue-next";
 import { resolveImageSrc, parseAbbreviationDef } from "@/core/markdown/livePreview";
 import { getPreviewMarkdownIt } from "@/core/markdown/markdownItInstance";
@@ -7,6 +7,11 @@ import { sanitizeMarkdownHtml } from "@/core/markdown/sanitize";
 import { highlightCodeBlock } from "@/core/markdown/codeHighlighter";
 import { HEADING_CUSTOM_ID_RE, slugifyHeading } from "@/core/markdown/outline";
 import { attachMermaidExportToolbar } from "@/core/export/mermaidExport";
+import {
+  LARGE_PREVIEW_CHUNK_THRESHOLD,
+  splitMarkdownIntoChunks,
+  type MarkdownPreviewChunk,
+} from "@/core/markdown/previewChunks";
 import { useI18n } from "@/core/i18n";
 
 const { t } = useI18n();
@@ -23,53 +28,80 @@ const emit = defineEmits<{
 }>();
 
 const hostRef = ref<HTMLDivElement | null>(null);
-const renderedHtml = ref("");
+const articleRef = ref<HTMLElement | null>(null);
 let renderTimer: ReturnType<typeof setTimeout> | null = null;
 let mermaidCounter = 0;
+let renderGeneration = 0;
+let chunkObserver: IntersectionObserver | null = null;
+let currentChunks: MarkdownPreviewChunk[] = [];
+let currentChunkEls: HTMLDivElement[] = [];
+let renderedChunkFlags: boolean[] = [];
+let currentAbbrs = new Map<string, string>();
+let currentAbbrRegex: RegExp | null = null;
 
-function preprocessMarkdown(raw: string): string {
+function extractFrontmatterAndAbbrs(raw: string): {
+  body: string;
+  abbrs: Map<string, string>;
+  abbrRe: RegExp | null;
+} {
   // Strip YAML frontmatter for clean preview
   let text = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
-  // Collect and strip abbreviation definitions (`*[HTML]: ...` or non-URL `[HTML]: ...`)
   const abbrs = new Map<string, string>();
-  const keptLines: string[] = [];
-  let inFence = false;
-  for (const line of text.split(/\r?\n/)) {
-    if (/^\s*(`{3,}|~{3,})/.test(line)) {
-      inFence = !inFence;
-      keptLines.push(line);
-      continue;
-    }
-    if (!inFence) {
-      const def = parseAbbreviationDef(line);
-      if (def) {
-        abbrs.set(def.term, def.expansion);
+
+  // Fast path: skip line-by-line abbreviation scan when the document contains no `]: ` definitions
+  if (text.includes("]:")) {
+    const keptLines: string[] = [];
+    let inFence = false;
+    for (const line of text.split(/\r?\n/)) {
+      if (/^\s*(`{3,}|~{3,})/.test(line)) {
+        inFence = !inFence;
+        keptLines.push(line);
         continue;
       }
+      if (!inFence) {
+        const def = parseAbbreviationDef(line);
+        if (def) {
+          abbrs.set(def.term, def.expansion);
+          continue;
+        }
+      }
+      keptLines.push(line);
     }
-    keptLines.push(line);
+    text = keptLines.join("\n");
   }
-  text = keptLines.join("\n");
 
-  // Convert Obsidian ![[img|alt]] to standard markdown image
-  text = text.replace(/!\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (_m, target, alt) => {
-    const cleanTarget = String(target).trim();
-    const label = alt ? String(alt).trim() : cleanTarget;
-    return `![${label}](${cleanTarget})`;
-  });
-  // Convert in-document anchor wikilinks `[[#heading]]` or `[[#my-id|Label]]` to standard anchor links
-  text = text.replace(/(?<!!)\[\[#([^\]|\n]+)(?:\|([^\]\n]*))?\]\]/g, (_m, anchor, alias) => {
-    const cleanAnchor = String(anchor).trim();
-    const label = alias && String(alias).trim() ? String(alias).trim() : cleanAnchor;
-    return `[${label}](#${encodeURIComponent(cleanAnchor)})`;
-  });
-
-  // Apply abbreviations to plain text outside fenced blocks / inline code
+  let abbrRe: RegExp | null = null;
   if (abbrs.size > 0) {
     const terms = Array.from(abbrs.keys()).sort((a, b) => b.length - a.length);
     const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    abbrRe = new RegExp(`(?<![A-Za-z0-9_])(${terms.map(esc).join("|")})(?![A-Za-z0-9_])`, "g");
+  }
+
+  return { body: text, abbrs, abbrRe };
+}
+
+function preprocessChunkMarkdown(chunkText: string, abbrs: Map<string, string>, abbrRe: RegExp | null): string {
+  let text = chunkText;
+  // Convert Obsidian ![[img|alt]] to standard markdown image
+  if (text.includes("![[")) {
+    text = text.replace(/!\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (_m, target, alt) => {
+      const cleanTarget = String(target).trim();
+      const label = alt ? String(alt).trim() : cleanTarget;
+      return `![${label}](<${cleanTarget}>)`;
+    });
+  }
+  // Convert in-document anchor wikilinks `[[#heading]]` or `[[#my-id|Label]]` to standard anchor links
+  if (text.includes("[[#")) {
+    text = text.replace(/(?<!!)\[\[#([^\]|\n]+)(?:\|([^\]\n]*))?\]\]/g, (_m, anchor, alias) => {
+      const cleanAnchor = String(anchor).trim();
+      const label = alias && String(alias).trim() ? String(alias).trim() : cleanAnchor;
+      return `[${label}](#${encodeURIComponent(cleanAnchor)})`;
+    });
+  }
+
+  // Apply abbreviations to plain text outside fenced blocks / inline code
+  if (abbrRe && abbrs.size > 0) {
     const attrEsc = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
-    const abbrRe = new RegExp(`(?<![A-Za-z0-9_])(${terms.map(esc).join("|")})(?![A-Za-z0-9_])`, "g");
     const segments = text.split(/(```[\s\S]*?```|`[^`\n]+`|<[^>]+>)/g);
     text = segments
       .map((seg, i) =>
@@ -86,17 +118,52 @@ function preprocessMarkdown(raw: string): string {
   return text;
 }
 
-async function renderPreview() {
-  const pre = preprocessMarkdown(props.content);
-  const rawHtml = getPreviewMarkdownIt().render(pre);
-  renderedHtml.value = sanitizeMarkdownHtml(rawHtml);
-  await nextTick();
-  await enhanceRenderedDom();
+function disconnectChunkObserver() {
+  if (chunkObserver) {
+    chunkObserver.disconnect();
+    chunkObserver = null;
+  }
 }
 
-async function enhanceRenderedDom() {
-  const root = hostRef.value;
-  if (!root) return;
+function findAnchorTargetInDom(root: ParentNode, id: string): HTMLElement | null {
+  const lowerId = id.toLowerCase();
+  const slugId = slugifyHeading(id);
+  return (
+    root.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`) ??
+    root.querySelector<HTMLElement>(`[name="${CSS.escape(id)}"]`) ??
+    (slugId ? root.querySelector<HTMLElement>(`[id="${CSS.escape(slugId)}"]`) : null) ??
+    Array.from(root.querySelectorAll<HTMLElement>("[id], [name]")).find((el) => {
+      const v = (el.getAttribute("id") || el.getAttribute("name") || "").toLowerCase();
+      return v === lowerId || (slugId && v === slugId);
+    }) ??
+    null
+  );
+}
+
+async function renderAndEnhanceChunk(chunkIdx: number, gen: number) {
+  if (gen !== renderGeneration) return;
+  if (chunkIdx < 0 || chunkIdx >= currentChunks.length) return;
+  if (renderedChunkFlags[chunkIdx]) return;
+  const el = currentChunkEls[chunkIdx];
+  if (!el || !el.isConnected) return;
+
+  renderedChunkFlags[chunkIdx] = true;
+  chunkObserver?.unobserve(el);
+
+  const pre = preprocessChunkMarkdown(currentChunks[chunkIdx].text, currentAbbrs, currentAbbrRegex);
+  const rawHtml = getPreviewMarkdownIt().render(pre);
+  const safeHtml = sanitizeMarkdownHtml(rawHtml);
+  if (gen !== renderGeneration) return;
+
+  el.innerHTML = safeHtml;
+  el.style.minHeight = "";
+  el.classList.add("is-rendered");
+
+  await enhanceChunkDom(el, gen);
+}
+
+async function enhanceChunkDom(root: HTMLElement, gen: number) {
+  if (gen !== renderGeneration || !root.isConnected) return;
 
   // 1) Resolve local image URLs via folia-asset://
   for (const img of Array.from(root.querySelectorAll("img"))) {
@@ -130,18 +197,21 @@ async function enhanceRenderedDom() {
       e.preventDefault();
       let id = href.slice(1);
       try { id = decodeURIComponent(id); } catch { /* keep */ }
-      const lowerId = id.toLowerCase();
-      const slugId = slugifyHeading(id);
-      const target =
-        root.querySelector(`[id="${CSS.escape(id)}"]`) ??
-        root.querySelector(`[name="${CSS.escape(id)}"]`) ??
-        (slugId ? root.querySelector(`[id="${CSS.escape(slugId)}"]`) : null) ??
-        Array.from(root.querySelectorAll<HTMLElement>("[id], [name]")).find((el) => {
-          const v = (el.getAttribute("id") || el.getAttribute("name") || "").toLowerCase();
-          return v === lowerId || (slugId && v === slugId);
-        }) ??
-        null;
-      target?.scrollIntoView({ behavior: "smooth", block: "start" });
+      const container = articleRef.value ?? root;
+      const existing = findAnchorTargetInDom(container, id);
+      if (existing) {
+        existing.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+      // For lazily-rendered large docs, locate and render the matching chunk on demand
+      const needle = id.toLowerCase();
+      const hitIdx = currentChunks.findIndex((c, idx) => !renderedChunkFlags[idx] && c.text.toLowerCase().includes(needle));
+      if (hitIdx !== -1) {
+        void renderAndEnhanceChunk(hitIdx, renderGeneration).then(() => {
+          const target = findAnchorTargetInDom(container, id);
+          target?.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
+      }
     });
   }
 
@@ -174,12 +244,14 @@ async function enhanceRenderedDom() {
   if (mermaidBlocks.length > 0) {
     try {
       const mod = await import("mermaid");
+      if (gen !== renderGeneration || !root.isConnected) return;
       mod.default.initialize({
         startOnLoad: false,
         securityLevel: "strict",
         theme: document.documentElement.dataset.themeMode === "dark" ? "dark" : "default",
       });
       for (const codeEl of mermaidBlocks) {
+        if (gen !== renderGeneration || !root.isConnected) return;
         const preEl = codeEl.parentElement;
         if (!preEl) continue;
         const code = codeEl.textContent || "";
@@ -215,7 +287,7 @@ async function enhanceRenderedDom() {
       codeEl.innerHTML = highlighted.lines.join("\n");
       if (highlighted.pending) {
         void highlighted.pending.then((readyLines) => {
-          if (codeEl.isConnected) {
+          if (gen === renderGeneration && codeEl.isConnected) {
             codeEl.innerHTML = readyLines.join("\n");
           }
         });
@@ -246,6 +318,7 @@ async function enhanceRenderedDom() {
   if (root.textContent?.includes("$")) {
     try {
       const katex = (await import("katex")).default;
+      if (gen !== renderGeneration || !root.isConnected) return;
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       const nodes: Text[] = [];
       let n: Node | null;
@@ -275,11 +348,91 @@ async function enhanceRenderedDom() {
   }
 }
 
+async function renderPreview() {
+  const article = articleRef.value;
+  const host = hostRef.value;
+  if (!article || !host) return;
+
+  const gen = ++renderGeneration;
+  disconnectChunkObserver();
+
+  const { body, abbrs, abbrRe } = extractFrontmatterAndAbbrs(props.content);
+  currentAbbrs = abbrs;
+  currentAbbrRegex = abbrRe;
+  currentChunks = splitMarkdownIntoChunks(body);
+  renderedChunkFlags = new Array(currentChunks.length).fill(false);
+  currentChunkEls = [];
+
+  const frag = document.createDocumentFragment();
+  const isChunked = currentChunks.length > 1;
+  for (let i = 0; i < currentChunks.length; i++) {
+    const div = document.createElement("div");
+    div.className = isChunked ? "preview-chunk is-chunked" : "preview-chunk";
+    div.dataset.chunkIdx = String(i);
+    if (isChunked) {
+      const estHeight = Math.max(120, Math.min(2600, currentChunks[i].lineCount * 22));
+      div.style.minHeight = `${estHeight}px`;
+    }
+    currentChunkEls.push(div);
+    frag.appendChild(div);
+  }
+  article.replaceChildren(frag);
+
+  if (currentChunks.length === 0) return;
+
+  if (!isChunked) {
+    await renderAndEnhanceChunk(0, gen);
+    return;
+  }
+
+  // Large document: render the viewport-focused chunks immediately (< 100ms),
+  // then let IntersectionObserver lazily render & enhance remaining chunks as the user scrolls.
+  const ratio = Math.max(0, Math.min(1, props.scrollRatio ?? 0));
+  const focusIdx = Math.min(currentChunks.length - 1, Math.floor(ratio * currentChunks.length));
+  const startIdx = Math.max(0, focusIdx - 1);
+  const endIdx = Math.min(currentChunks.length - 1, focusIdx + 2);
+
+  for (let i = startIdx; i <= endIdx; i++) {
+    void renderAndEnhanceChunk(i, gen);
+  }
+
+  if (ratio > 0) {
+    const maxScroll = Math.max(0, host.scrollHeight - host.clientHeight);
+    host.scrollTop = ratio * maxScroll;
+  }
+
+  if (typeof IntersectionObserver !== "undefined") {
+    chunkObserver = new IntersectionObserver(
+      (entries) => {
+        if (gen !== renderGeneration) return;
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const idx = Number((entry.target as HTMLElement).dataset.chunkIdx ?? -1);
+          if (idx >= 0 && !renderedChunkFlags[idx]) {
+            void renderAndEnhanceChunk(idx, gen);
+          }
+        }
+      },
+      { root: host, rootMargin: "1200px 0px" }
+    );
+    for (let i = 0; i < currentChunkEls.length; i++) {
+      if (!renderedChunkFlags[i]) {
+        chunkObserver.observe(currentChunkEls[i]);
+      }
+    }
+  } else {
+    for (let i = 0; i < currentChunks.length; i++) {
+      if (!renderedChunkFlags[i]) void renderAndEnhanceChunk(i, gen);
+    }
+  }
+}
+
 watch(
   () => [props.content, props.notePath],
   () => {
     if (renderTimer) clearTimeout(renderTimer);
-    renderTimer = setTimeout(() => void renderPreview(), 140);
+    const delay = props.content.length >= LARGE_PREVIEW_CHUNK_THRESHOLD ? 320 : 140;
+    renderTimer = setTimeout(() => void renderPreview(), delay);
   }
 );
 
@@ -295,6 +448,15 @@ watch(
 
 onMounted(() => {
   void renderPreview();
+});
+
+onBeforeUnmount(() => {
+  renderGeneration++;
+  if (renderTimer) {
+    clearTimeout(renderTimer);
+    renderTimer = null;
+  }
+  disconnectChunkObserver();
 });
 </script>
 
@@ -312,7 +474,7 @@ onMounted(() => {
       </button>
     </div>
     <div ref="hostRef" class="source-preview-pane">
-      <article class="preview-article" v-html="renderedHtml" />
+      <article ref="articleRef" class="preview-article" />
     </div>
   </div>
 </template>
@@ -374,6 +536,10 @@ onMounted(() => {
   line-height: var(--editor-line-height);
   color: var(--text-primary);
   word-break: break-word;
+}
+.preview-article :deep(.preview-chunk.is-chunked) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 600px;
 }
 .preview-article :deep(h1),
 .preview-article :deep(h2),

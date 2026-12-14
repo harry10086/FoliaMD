@@ -1388,7 +1388,7 @@ function buildLineAndInlineDecorations(
 ): DecorationSet {
   try {
     const doc = view.state.doc;
-    const live = cb.isLiveMode() && !cb.isLargeFile();
+    const live = cb.isLiveMode();
     const notePath = cb.getNotePath();
     const items: DecoItem[] = [];
 
@@ -2602,7 +2602,7 @@ function createBlockWidgetsField(cb: LivePreviewCallbacks) {
   };
 
   const computeFull = (state: EditorView["state"]): BlockWidgetsState => {
-    const liveEnabled = cb.isLiveMode() && !cb.isLargeFile();
+    const liveEnabled = cb.isLiveMode();
     const notePath = cb.getNotePath();
     if (!liveEnabled) {
       return { liveEnabled: false, notePath, blocks: [], expandedKey: "", decorations: Decoration.none };
@@ -2625,7 +2625,7 @@ function createBlockWidgetsField(cb: LivePreviewCallbacks) {
     update(prev, tr) {
       const focusChanged = tr.effects.some((e) => e.is(editorFocusEffect));
       const forcedRefresh = tr.effects.some((e) => e.is(refreshLivePreviewEffect));
-      const liveEnabled = cb.isLiveMode() && !cb.isLargeFile();
+      const liveEnabled = cb.isLiveMode();
       const notePath = cb.getNotePath();
 
       // Full rescan only when document content, mode, note path, or configuration changes

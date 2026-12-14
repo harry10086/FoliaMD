@@ -990,13 +990,13 @@ function mountEditor() {
   const isPlainTxt = /\.txt$/i.test(props.tab.name);
   const isLarge = props.tab.isLarge;
   const isHuge = props.tab.sizeBytes >= 2 * 1024 * 1024;
-  const enableMarkdownFeatures = isMarkdown && !isPlainTxt && !isLarge;
+  const enableMarkdownFeatures = isMarkdown && !isPlainTxt;
   const initialLangExt =
     props.tab.kind === "html"
       ? isHuge
         ? []
         : htmlLanguage()
-      : enableMarkdownFeatures
+      : enableMarkdownFeatures && !isLarge
         ? markdown({ base: markdownLanguage, codeLanguages: resolveCodeLanguageForMarkdown })
         : [];
 
@@ -1255,8 +1255,7 @@ watch(() => props.tab.content, (newVal) => {
   view.dispatch({ changes: { from: 0, to: cur.length, insert: newVal }, selection: { anchor: cursor } });
   suppressDocChange = false;
   cancelPendingOutlineUpdate();
-  const allowOutline =
-    props.tab.kind === "markdown" && !props.tab.isLarge && !/\.txt$/i.test(props.tab.name);
+  const allowOutline = props.tab.kind === "markdown" && !/\.txt$/i.test(props.tab.name);
   const nextOutline = allowOutline ? extractOutline(newVal) : [];
   docHeadings.value = nextOutline;
   emit("outline-change", nextOutline);
@@ -1306,8 +1305,8 @@ watch(() => props.tab.jumpNonce, () => {
 
 <template>
   <div class="editor-wrapper" :data-edit-mode="tab.editMode">
-    <div v-if="tab.isLarge" class="large-file-banner">
-      当前文件较大（{{ (tab.sizeBytes / 1024).toFixed(0) }} KB），已自动切换为高性能源码模式以保障流畅编辑。
+    <div v-if="tab.isLarge && tab.editMode === 'source'" class="large-file-banner">
+      当前文件较大（{{ (tab.sizeBytes / 1024 / 1024).toFixed(1) }} MB），已默认以高性能源码模式打开，可点击右上角按钮手动切换预览。
     </div>
     <div v-if="tab.kind === 'markdown' && stickyHeadings.length > 0" class="sticky-headings-bar">
       <div class="sticky-headings-inner">

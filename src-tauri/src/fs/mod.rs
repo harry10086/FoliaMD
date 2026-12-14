@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use uuid::Uuid;
 
-pub const LARGE_FILE_BYTES: u64 = 512 * 1024;
+pub const LARGE_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
