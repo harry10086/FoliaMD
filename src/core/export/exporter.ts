@@ -291,5 +291,19 @@ export async function printMarkdownToPdf(
   }
 
   await new Promise((r) => setTimeout(r, 80));
-  window.print();
+
+  const hostToClean = printHost;
+  const cleanupPrintHost = () => {
+    hostToClean.innerHTML = "";
+  };
+  window.addEventListener("afterprint", cleanupPrintHost, { once: true });
+  try {
+    window.print();
+  } finally {
+    // Fallback cleanup in case a WebView print dialog does not fire `afterprint`
+    setTimeout(() => {
+      window.removeEventListener("afterprint", cleanupPrintHost);
+      cleanupPrintHost();
+    }, 3000);
+  }
 }

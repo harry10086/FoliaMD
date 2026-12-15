@@ -854,7 +854,7 @@ pub fn hide_to_tray(app: AppHandle, state: State<'_, AppRuntimeState>) {
         let is_max = window.is_maximized().unwrap_or(false);
         state.was_maximized.store(is_max, Ordering::SeqCst);
         config::save_window_state(&state.app_data_dir, &config::WindowState { maximized: is_max });
-        let _ = window.hide();
+        crate::hide_window_to_tray(&window);
     }
 }
 

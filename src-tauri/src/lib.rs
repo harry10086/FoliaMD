@@ -50,6 +50,102 @@ fn force_focus_window(window: &tauri::WebviewWindow) {
 }
 
 #[cfg(target_os = "windows")]
+fn trim_app_and_webview_working_set() {
+    use std::collections::{HashMap, HashSet};
+    use std::ffi::c_void;
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const PROCESS_SET_QUOTA: u32 = 0x0100;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn SetProcessWorkingSetSize(h_process: *mut c_void, min_size: usize, max_size: usize) -> i32;
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
+        fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    unsafe {
+        // Trim current Rust host process working set
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+
+        // Find all descendant WebView2 processes of this FoliaMD process and trim them too
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let mut children_map: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut entry: ProcessEntry32W = std::mem::zeroed();
+        entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                children_map
+                    .entry(entry.th32_parent_process_id)
+                    .or_default()
+                    .push(entry.th32_process_id);
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+
+        let root_pid = std::process::id();
+        let mut visited = HashSet::new();
+        let mut stack = vec![root_pid];
+        let mut descendants = Vec::new();
+        while let Some(pid) = stack.pop() {
+            if let Some(kids) = children_map.get(&pid) {
+                for &kid in kids {
+                    if visited.insert(kid) {
+                        descendants.push(kid);
+                        stack.push(kid);
+                    }
+                }
+            }
+        }
+
+        for pid in descendants {
+            let h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if !h.is_null() {
+                let _ = SetProcessWorkingSetSize(h, usize::MAX, usize::MAX);
+                CloseHandle(h);
+            }
+        }
+    }
+}
+
+pub(crate) fn hide_window_to_tray(window: &tauri::WebviewWindow) {
+    let _ = window.hide();
+    #[cfg(target_os = "windows")]
+    {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            trim_app_and_webview_working_set();
+        });
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn apply_native_exe_window_icon(window: &tauri::WebviewWindow) {
     use std::ffi::c_void;
 
@@ -344,6 +440,13 @@ pub fn run() {
                     let _ = std::fs::create_dir_all(webview_dir);
                     wb = wb.data_directory(webview_dir.clone());
                 }
+                #[cfg(target_os = "windows")]
+                {
+                    // Disable unused Edge/Chromium features to trim idle WebView2 memory and background threads
+                    wb = wb.additional_browser_args(
+                        "--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter --disable-background-networking --disable-component-update --disable-sync",
+                    );
+                }
                 let win = wb.build()?;
                 #[cfg(target_os = "windows")]
                 apply_native_exe_window_icon(&win);
@@ -415,7 +518,11 @@ pub fn run() {
                     }
                     if window_tray_behavior.read().close_to_tray {
                         api.prevent_close();
-                        let _ = window.hide();
+                        if let Some(wv) = window.app_handle().get_webview_window("main") {
+                            hide_window_to_tray(&wv);
+                        } else {
+                            let _ = window.hide();
+                        }
                     } else if let Some(tray) = window.app_handle().remove_tray_by_id("folia-tray") {
                         drop(tray);
                     }
@@ -426,7 +533,11 @@ pub fn run() {
                     }
                     if window.is_minimized().unwrap_or(false) {
                         if window_tray_behavior.read().minimize_to_tray {
-                            let _ = window.hide();
+                            if let Some(wv) = window.app_handle().get_webview_window("main") {
+                                hide_window_to_tray(&wv);
+                            } else {
+                                let _ = window.hide();
+                            }
                         }
                     } else if window.is_visible().unwrap_or(false) {
                         let is_max = window.is_maximized().unwrap_or(false);

@@ -1,5 +1,15 @@
 # 更新日志 (Changelog)
 
+## v0.2.7
+
+### ⚡ 内存与运行期性能优化
+- **收紧编辑器 `KeepAlive` 实例缓存**：每栏编辑器缓存上限由 `12` 降至 `4`，且 `≥ 2 MB` 大文件不驻留后台 `KeepAlive`，显著降低多标签与大文档场景的内存占用（切换标签仍自动恢复光标与滚动位置）。
+- **PDF 打印导出后自动清理隐藏 DOM**：在 `afterprint` 后立即清空 `#folia-print-host` 中的整篇打印文档与图片解码缓存。
+- **精简 Windows WebView2 启动参数**：禁用本地笔记用不到的 Edge/Chromium 后台特性（`msWebOOUI`、`msPdfOOUI`、`Translate`、`OptimizationHints`、`MediaRouter`、后台组件更新与同步），降低空载常驻内存与辅助线程数。
+- **隐藏到系统托盘时自动回收工作集内存**：窗口隐藏至托盘时自动对 `FoliaMD.exe` 及其专属 `msedgewebview2.exe` 子进程树执行工作集裁剪，显著降低后台常驻内存且不影响后台终端与文件监听。
+
+---
+
 ## v0.2.6
 
 ### ✨ 新增功能

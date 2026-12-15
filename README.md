@@ -20,7 +20,7 @@
 - 可自定义的**快捷键与鼠标手势**
 - **分栏终端窗口**
 - **YAML 配色代码**直接复制粘贴，**简/繁/英/日四语界面**
-- **绿色免安装单文件 (<10MB)**、**运行内存(<10MB)**、轻量极速启动
+- **绿色免安装单文件 (<10MB)**、**运行内存(<100MB)**、轻量极速启动
 
 ![深色](https://github.mianao.info/https://raw.githubusercontent.com/harry10086/picx-images-hosting/master/folia/深色.webp)
 

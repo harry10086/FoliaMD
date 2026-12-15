@@ -1287,8 +1287,9 @@ defineExpose({ pageUp, pageDown, scrollTop, scrollBottom, openFindBar });
                     : { flex: '1 1 0%' }
                 "
               >
-                <KeepAlive :max="12">
+                <KeepAlive :max="4">
                   <MarkdownEditor
+                    v-if="!activeTab.isLarge"
                     :key="activeTab.id"
                     ref="editorRef"
                     :tab="activeTab"
@@ -1299,6 +1300,17 @@ defineExpose({ pageUp, pageDown, scrollTop, scrollBottom, openFindBar });
                     @save-as-markdown="emit('export-markdown', activeTab.id)"
                   />
                 </KeepAlive>
+                <MarkdownEditor
+                  v-if="activeTab.isLarge"
+                  :key="activeTab.id"
+                  ref="editorRef"
+                  :tab="activeTab"
+                  @outline-change="(h) => (headings = h)"
+                  @cursor-change="(c) => (cursorInfo = c)"
+                  @scroll-ratio="(r) => (editorScrollRatio = r)"
+                  @image-lightbox="(p) => emit('image-lightbox', p)"
+                  @save-as-markdown="emit('export-markdown', activeTab.id)"
+                />
               </div>
 
               <template v-if="isSourcePreviewActive">
