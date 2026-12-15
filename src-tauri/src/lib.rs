@@ -494,6 +494,8 @@ pub fn run() {
             commands::delete_note_template,
             commands::open_templates_dir,
             commands::fetch_latest_github_release_fallback,
+            commands::get_update_runtime_info,
+            commands::download_and_install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Folia application");

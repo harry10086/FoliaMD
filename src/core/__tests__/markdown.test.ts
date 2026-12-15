@@ -22,6 +22,7 @@ import { getPreviewMarkdownIt } from "@/core/markdown/markdownItInstance";
 import { sanitizeMarkdownHtml } from "@/core/markdown/sanitize";
 import { applyTableEditAction, computeTableCellSpans, parseMarkdownTable } from "@/core/markdown/tableUtils";
 import { splitMarkdownIntoChunks } from "@/core/markdown/previewChunks";
+import { selectBestReleaseAsset } from "@/core/update/updater";
 import {
   parseSvgViewBoxDimensions,
   prepareMermaidSvgString,
@@ -1228,5 +1229,30 @@ colors:
       const fenceLines = chunk.text.split("\n").filter((l) => /^```/.test(l.trim())).length;
       expect(fenceLines % 2).toBe(0);
     }
+  });
+
+  it("selects the matching release asset for Windows portable, Windows installer, macOS, and Linux", () => {
+    const assets = [
+      { name: "FoliaMD_0.2.6_x64-setup.exe", downloadUrl: "https://example.com/setup.exe", size: 8_000_000 },
+      { name: "FoliaMD_0.2.6_x64-portable.zip", downloadUrl: "https://example.com/portable.zip", size: 7_500_000 },
+      { name: "FoliaMD_0.2.6_aarch64.dmg", downloadUrl: "https://example.com/arm.dmg", size: 9_000_000 },
+      { name: "FoliaMD_0.2.6_x64.dmg", downloadUrl: "https://example.com/x64.dmg", size: 9_200_000 },
+      { name: "FoliaMD_0.2.6_amd64.AppImage", downloadUrl: "https://example.com/app.AppImage", size: 10_000_000 },
+    ];
+    expect(selectBestReleaseAsset(assets, { os: "windows", arch: "x86_64", isPortable: true })?.name).toBe(
+      "FoliaMD_0.2.6_x64-portable.zip"
+    );
+    expect(selectBestReleaseAsset(assets, { os: "windows", arch: "x86_64", isPortable: false })?.name).toBe(
+      "FoliaMD_0.2.6_x64-setup.exe"
+    );
+    expect(selectBestReleaseAsset(assets, { os: "macos", arch: "aarch64", isPortable: false })?.name).toBe(
+      "FoliaMD_0.2.6_aarch64.dmg"
+    );
+    expect(selectBestReleaseAsset(assets, { os: "macos", arch: "x86_64", isPortable: false })?.name).toBe(
+      "FoliaMD_0.2.6_x64.dmg"
+    );
+    expect(selectBestReleaseAsset(assets, { os: "linux", arch: "x86_64", isPortable: false })?.name).toBe(
+      "FoliaMD_0.2.6_amd64.AppImage"
+    );
   });
 });

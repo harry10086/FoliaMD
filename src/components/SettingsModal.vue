@@ -50,6 +50,7 @@ import {
   APP_VERSION,
   GITHUB_REPO_URL,
   checkGithubUpdate,
+  downloadAndApplyUpdate,
   type UpdateCheckResult,
 } from "@/core/update/updater";
 import {
@@ -58,6 +59,7 @@ import {
   type DetectedShellInfo,
   type HistoryStats,
   type NoteTemplateInfo,
+  type UpdateProgressEvent,
 } from "@/core/ipc/client";
 import { NO_TEMPLATE_SENTINEL } from "@/core/templates/noteTemplates";
 import { useSettingsStore } from "@/stores/settings";
@@ -249,9 +251,13 @@ let gestureDragActive = false;
 let gestureLastX = 0;
 let gestureLastY = 0;
 
-// Update check state
+// Update check & in-app install state
 const checkingUpdate = ref(false);
 const updateResult = ref<UpdateCheckResult | null>(null);
+const installingUpdate = ref(false);
+const updateProgress = ref<UpdateProgressEvent | null>(null);
+const updateInstallError = ref<string | null>(null);
+const updateInstallStatus = ref<string | null>(null);
 
 // Custom theme & YAML editor state
 const themeEditorMode = ref<"visual" | "yaml">("visual");
@@ -510,12 +516,67 @@ async function openExternal(url: string) {
 }
 
 async function handleCheckUpdate() {
-  if (checkingUpdate.value) return;
+  if (checkingUpdate.value || installingUpdate.value) return;
   checkingUpdate.value = true;
+  updateInstallError.value = null;
+  updateInstallStatus.value = null;
   try {
     updateResult.value = await checkGithubUpdate({ force: true });
   } finally {
     checkingUpdate.value = false;
+  }
+}
+
+function formatBytesMb(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+const updateProgressLabel = computed(() => {
+  const p = updateProgress.value;
+  if (!p) return t("settings.updateDownloading");
+  if (p.stage === "extracting") return t("settings.updateExtracting");
+  if (p.stage === "installing") return t("settings.updateInstalling");
+  if (p.totalBytes > 0) {
+    return `${t("settings.updateDownloading")} ${formatBytesMb(p.downloadedBytes)} / ${formatBytesMb(p.totalBytes)} (${Math.round(p.percent)}%)`;
+  }
+  if (p.downloadedBytes > 0) {
+    return `${t("settings.updateDownloading")} ${formatBytesMb(p.downloadedBytes)}`;
+  }
+  return t("settings.updateDownloading");
+});
+
+async function handleInstallUpdate() {
+  const res = updateResult.value;
+  if (!res || res.status !== "update-available" || !res.latestVersion || installingUpdate.value) return;
+  installingUpdate.value = true;
+  updateInstallError.value = null;
+  updateInstallStatus.value = null;
+  updateProgress.value = { stage: "downloading", downloadedBytes: 0, totalBytes: 0, percent: 0 };
+  try {
+    const installed = await downloadAndApplyUpdate(res.latestVersion, res.assets, (ev) => {
+      updateProgress.value = ev;
+    });
+    if (installed.action === "restarting" || installed.action === "installer-launched") {
+      updateInstallStatus.value =
+        installed.action === "restarting"
+          ? t("settings.updateRestarting")
+          : t("settings.updateInstallerLaunched");
+      // Flush any unsaved open tabs before quitting so the user never loses edits
+      for (const tab of tabsStore.allOpenTabs) {
+        if (tab.dirty && !tab.isVirtual) {
+          await tabsStore.saveTab(tab.id).catch(() => {});
+        }
+      }
+      setTimeout(() => {
+        void ipc.quitApp();
+      }, 280);
+    } else {
+      updateInstallStatus.value = t("settings.updateDownloadedPath", { path: installed.filePath });
+      installingUpdate.value = false;
+    }
+  } catch (err) {
+    updateInstallError.value = err instanceof Error ? err.message : String(err);
+    installingUpdate.value = false;
   }
 }
 
@@ -1344,8 +1405,29 @@ onBeforeUnmount(() => {
                   <strong>{{ t("settings.newVersionFound", { version: updateResult.latestVersion ?? "" }) }}</strong>
                 </div>
                 <p v-if="updateResult.notes" class="ur-notes">{{ updateResult.notes.slice(0, 320) }}</p>
+                <div v-if="installingUpdate && updateProgress" class="ur-progress-box">
+                  <div class="ur-progress-text">{{ updateProgressLabel }}</div>
+                  <div class="ur-progress-track">
+                    <div
+                      class="ur-progress-fill"
+                      :class="{ indeterminate: updateProgress.totalBytes === 0 && updateProgress.stage === 'downloading' }"
+                      :style="{ width: updateProgress.stage === 'downloading' && updateProgress.totalBytes > 0 ? `${Math.round(updateProgress.percent)}%` : '100%' }"
+                    />
+                  </div>
+                </div>
+                <p v-if="updateInstallStatus" class="ur-status-ok">{{ updateInstallStatus }}</p>
+                <p v-if="updateInstallError" class="ur-status-err">{{ updateInstallError }}</p>
                 <div class="ur-actions">
-                  <button class="update-download-btn" @click="openExternal(updateResult.releaseUrl)">
+                  <button
+                    v-if="isTauriRuntime()"
+                    class="update-install-btn"
+                    :disabled="installingUpdate"
+                    @click="handleInstallUpdate"
+                  >
+                    <Download :size="13" />
+                    <span>{{ installingUpdate ? t("settings.updatingNow") : t("settings.downloadAndInstallBtn") }}</span>
+                  </button>
+                  <button class="update-download-btn" :disabled="installingUpdate" @click="openExternal(updateResult.releaseUrl)">
                     <ExternalLink :size="13" /> {{ t("settings.goDownloadUpdate") }}
                   </button>
                 </div>
@@ -1691,7 +1773,19 @@ onBeforeUnmount(() => {
 .update-result-card.update-available { border-color: var(--accent); background: var(--accent-soft); }
 .ur-head { display: flex; align-items: center; gap: 8px; color: var(--text-primary); }
 .ur-notes { margin: 8px 0 0; font-size: 12px; color: var(--text-secondary); white-space: pre-wrap; line-height: 1.5; }
-.ur-actions { margin-top: 10px; display: flex; gap: 8px; }
+.ur-actions { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; }
+.update-install-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: var(--radius-pill); border: 1px solid var(--accent); background: var(--accent); color: #ffffff; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: opacity 0.14s; }
+.update-install-btn:hover:not(:disabled) { opacity: 0.9; }
+.update-install-btn:disabled { opacity: 0.65; cursor: wait; }
 .update-download-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: var(--radius-pill); border: 1px solid var(--accent); background: var(--bg-surface); color: var(--accent); font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background 0.14s; }
-.update-download-btn:hover { background: var(--accent-soft); }
+.update-download-btn:hover:not(:disabled) { background: var(--accent-soft); }
+.update-download-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.ur-progress-box { margin-top: 10px; display: flex; flex-direction: column; gap: 5px; }
+.ur-progress-text { font-size: 12px; color: var(--text-secondary); font-family: var(--font-editor); }
+.ur-progress-track { width: 100%; height: 6px; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--accent) 18%, var(--bg-surface)); overflow: hidden; }
+.ur-progress-fill { height: 100%; background: var(--accent); border-radius: var(--radius-pill); transition: width 0.15s ease; }
+.ur-progress-fill.indeterminate { width: 45% !important; animation: urSlide 1.2s ease-in-out infinite; }
+@keyframes urSlide { 0% { transform: translateX(-100%); } 100% { transform: translateX(240%); } }
+.ur-status-ok { margin: 8px 0 0; font-size: 12px; color: var(--accent); font-weight: 500; }
+.ur-status-err { margin: 8px 0 0; font-size: 12px; color: var(--danger); }
 </style>

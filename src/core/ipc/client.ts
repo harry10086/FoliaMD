@@ -58,6 +58,24 @@ export interface GithubReleaseFallback {
   publishedAt?: string | null;
 }
 
+export interface UpdateRuntimeInfo {
+  os: string;
+  arch: string;
+  isPortable: boolean;
+}
+
+export interface UpdateProgressEvent {
+  stage: "downloading" | "extracting" | "installing" | "done" | "error";
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+}
+
+export interface InstallUpdateResult {
+  action: "restarting" | "installer-launched" | "downloaded";
+  filePath: string;
+}
+
 export interface NoteTemplateInfo {
   name: string;
   fileName: string;
@@ -607,5 +625,27 @@ export const ipc = {
 
   fetchLatestGithubReleaseFallback(owner: string, repo: string): Promise<GithubReleaseFallback> {
     return invoke<GithubReleaseFallback>("fetch_latest_github_release_fallback", { owner, repo });
+  },
+
+  getUpdateRuntimeInfo(): Promise<UpdateRuntimeInfo> {
+    return invoke<UpdateRuntimeInfo>("get_update_runtime_info");
+  },
+
+  downloadAndInstallUpdate(
+    version: string,
+    downloadUrl?: string | null,
+    fileName?: string | null
+  ): Promise<InstallUpdateResult> {
+    return invoke<InstallUpdateResult>("download_and_install_update", {
+      version,
+      downloadUrl: downloadUrl ?? null,
+      fileName: fileName ?? null,
+    });
+  },
+
+  onUpdateProgress(cb: (ev: UpdateProgressEvent) => void): Promise<UnlistenFn> {
+    return listen<UpdateProgressEvent>("update:progress", (e) => {
+      if (e.payload) cb(e.payload);
+    });
   },
 };

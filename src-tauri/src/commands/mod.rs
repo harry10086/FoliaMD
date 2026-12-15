@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Debug, Clone, Default)]
 pub struct TrayBehavior {
@@ -1415,6 +1415,371 @@ pub async fn fetch_latest_github_release_fallback(
     })
     .await
     .map_err(|e| format!("Fallback task failed: {e}"))?
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateRuntimeInfo {
+    pub os: String,
+    pub arch: String,
+    pub is_portable: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgressEvent {
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallUpdateResult {
+    /// `"restarting"` (Windows portable self-replace), `"installer-launched"` (Windows NSIS), or `"downloaded"` (macOS/Linux)
+    pub action: String,
+    pub file_path: String,
+}
+
+fn is_windows_portable_mode() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("portable.txt").exists()))
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+#[tauri::command]
+pub fn get_update_runtime_info() -> UpdateRuntimeInfo {
+    UpdateRuntimeInfo {
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        is_portable: is_windows_portable_mode(),
+    }
+}
+
+fn default_release_asset_for_platform(ver_no_v: &str, is_portable: bool) -> (String, String) {
+    let tag = format!("v{ver_no_v}");
+    let file_name = if cfg!(target_os = "windows") {
+        if is_portable {
+            format!("FoliaMD_{ver_no_v}_x64-portable.zip")
+        } else {
+            format!("FoliaMD_{ver_no_v}_x64-setup.exe")
+        }
+    } else if cfg!(target_os = "macos") {
+        if std::env::consts::ARCH == "aarch64" {
+            format!("FoliaMD_{ver_no_v}_aarch64.dmg")
+        } else {
+            format!("FoliaMD_{ver_no_v}_x64.dmg")
+        }
+    } else {
+        format!("FoliaMD_{ver_no_v}_amd64.AppImage")
+    };
+    let url = format!(
+        "https://github.com/harry10086/FoliaMD/releases/download/{tag}/{file_name}"
+    );
+    (url, file_name)
+}
+
+fn build_update_download_agent() -> Result<ureq::Agent, String> {
+    let tls_connector = native_tls::TlsConnector::new()
+        .map_err(|e| format!("初始化 TLS 失败: {e}"))?;
+    Ok(ureq::AgentBuilder::new()
+        .tls_connector(Arc::new(tls_connector))
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(std::time::Duration::from_secs(60))
+        .redirects(8)
+        .build())
+}
+
+#[cfg(target_os = "windows")]
+fn ps_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+#[tauri::command]
+pub async fn download_and_install_update(
+    app: AppHandle,
+    version: String,
+    download_url: Option<String>,
+    file_name: Option<String>,
+) -> Result<InstallUpdateResult, String> {
+    let ver_no_v = version.trim().trim_start_matches(['v', 'V']).to_string();
+    if ver_no_v.is_empty()
+        || !ver_no_v
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return Err("无效的版本号".into());
+    }
+
+    let is_portable = is_windows_portable_mode();
+    let (default_url, default_name) = default_release_asset_for_platform(&ver_no_v, is_portable);
+    let url = download_url
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.starts_with("https://"))
+        .unwrap_or(default_url);
+    let asset_name = file_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !s.contains(['/', '\\']))
+        .unwrap_or(default_name);
+
+    let app_for_task = app.clone();
+    tokio::task::spawn_blocking(move || {
+        use std::io::{Read, Write};
+
+        let emit_progress = |stage: &str, downloaded: u64, total: u64| {
+            let pct = if total > 0 {
+                ((downloaded as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            let _ = app_for_task.emit(
+                "update:progress",
+                UpdateProgressEvent {
+                    stage: stage.to_string(),
+                    downloaded_bytes: downloaded,
+                    total_bytes: total,
+                    percent: pct,
+                },
+            );
+        };
+
+        emit_progress("downloading", 0, 0);
+
+        let work_dir = std::env::temp_dir().join(format!("foliamd-update-{ver_no_v}"));
+        if work_dir.exists() {
+            let _ = std::fs::remove_dir_all(&work_dir);
+        }
+        std::fs::create_dir_all(&work_dir).map_err(|e| format!("创建临时更新目录失败: {e}"))?;
+
+        let part_path = work_dir.join(format!("{asset_name}.part"));
+        let final_path = work_dir.join(&asset_name);
+
+        let agent = build_update_download_agent()?;
+        let resp = agent
+            .get(&url)
+            .set("User-Agent", "FoliaMD-Updater/1.0")
+            .call()
+            .map_err(|e| format!("下载更新包失败: {e}"))?;
+
+        let total_bytes = resp
+            .header("Content-Length")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+
+        let mut reader = resp.into_reader();
+        let mut out_file =
+            std::fs::File::create(&part_path).map_err(|e| format!("创建临时文件失败: {e}"))?;
+        let mut buf = [0u8; 64 * 1024];
+        let mut downloaded: u64 = 0;
+        let mut last_emit = std::time::Instant::now();
+
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("下载中断: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            out_file
+                .write_all(&buf[..n])
+                .map_err(|e| format!("写入更新包失败: {e}"))?;
+            downloaded += n as u64;
+            if last_emit.elapsed() >= std::time::Duration::from_millis(120) {
+                emit_progress("downloading", downloaded, total_bytes);
+                last_emit = std::time::Instant::now();
+            }
+        }
+        out_file.flush().map_err(|e| format!("刷新更新包失败: {e}"))?;
+        drop(out_file);
+
+        // Guard against HTML 404/error responses masquerading as a binary
+        if downloaded < 512 * 1024 {
+            let _ = std::fs::remove_file(&part_path);
+            return Err("下载的安装包体积异常偏小，请稍后重试或前往 Releases 手动下载".into());
+        }
+
+        std::fs::rename(&part_path, &final_path).map_err(|e| format!("保存更新包失败: {e}"))?;
+        emit_progress("downloading", downloaded, downloaded.max(total_bytes));
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+            let lower_name = asset_name.to_ascii_lowercase();
+            if is_portable && lower_name.ends_with(".zip") {
+                emit_progress("extracting", downloaded, downloaded);
+
+                let extract_dir = work_dir.join("extracted");
+                std::fs::create_dir_all(&extract_dir)
+                    .map_err(|e| format!("创建解压目录失败: {e}"))?;
+
+                let expand_cmd = format!(
+                    "Expand-Archive -LiteralPath {} -DestinationPath {} -Force",
+                    ps_single_quote(&path_to_string(&final_path)),
+                    ps_single_quote(&path_to_string(&extract_dir))
+                );
+                let status = Command::new("powershell")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &expand_cmd])
+                    .status()
+                    .map_err(|e| format!("解压更新包失败: {e}"))?;
+                if !status.success() {
+                    return Err("解压便携版更新包失败，请前往 Releases 手动下载".into());
+                }
+
+                // Locate FoliaMD.exe inside extracted archive (either root or one nested folder)
+                let new_exe = walkdir::WalkDir::new(&extract_dir)
+                    .max_depth(3)
+                    .into_iter()
+                    .flatten()
+                    .find(|e| {
+                        e.file_type().is_file()
+                            && e.file_name()
+                                .to_string_lossy()
+                                .eq_ignore_ascii_case("FoliaMD.exe")
+                    })
+                    .map(|e| e.into_path())
+                    .ok_or_else(|| "更新包中未找到 FoliaMD.exe".to_string())?;
+
+                let new_exe_meta = std::fs::metadata(&new_exe)
+                    .map_err(|e| format!("读取新版本程序失败: {e}"))?;
+                if new_exe_meta.len() < 512 * 1024 {
+                    return Err("解压出的 FoliaMD.exe 体积异常，已中止替换".into());
+                }
+
+                let new_dll = new_exe.parent().map(|d| d.join("WebView2Loader.dll")).filter(|p| p.is_file());
+                let cur_exe = std::env::current_exe().map_err(|e| format!("获取当前程序路径失败: {e}"))?;
+                let cur_dir = cur_exe
+                    .parent()
+                    .ok_or_else(|| "获取当前程序目录失败".to_string())?;
+                let cur_pid = std::process::id();
+
+                emit_progress("installing", downloaded, downloaded);
+
+                let dll_copy_line = if let Some(dll_src) = new_dll {
+                    let dll_dst = cur_dir.join("WebView2Loader.dll");
+                    format!(
+                        "Copy-Item -LiteralPath {} -Destination {} -Force -ErrorAction SilentlyContinue",
+                        ps_single_quote(&path_to_string(&dll_src)),
+                        ps_single_quote(&path_to_string(&dll_dst))
+                    )
+                } else {
+                    String::new()
+                };
+
+                let ps_script = format!(
+                    "$ErrorActionPreference = 'Stop'\r\n\
+                     $pidToWait = {cur_pid}\r\n\
+                     for ($i = 0; $i -lt 60; $i++) {{\r\n\
+                       if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\r\n\
+                       Start-Sleep -Milliseconds 250\r\n\
+                     }}\r\n\
+                     $copied = $false\r\n\
+                     for ($i = 0; $i -lt 20; $i++) {{\r\n\
+                       try {{\r\n\
+                         Copy-Item -LiteralPath {src_exe} -Destination {dst_exe} -Force\r\n\
+                         $copied = $true\r\n\
+                         break\r\n\
+                       }} catch {{\r\n\
+                         Start-Sleep -Milliseconds 300\r\n\
+                       }}\r\n\
+                     }}\r\n\
+                     {dll_copy_line}\r\n\
+                     if ($copied) {{\r\n\
+                       Start-Process -FilePath {dst_exe} -WorkingDirectory {cur_dir}\r\n\
+                     }}\r\n\
+                     Start-Sleep -Seconds 2\r\n\
+                     Remove-Item -LiteralPath {work_dir} -Recurse -Force -ErrorAction SilentlyContinue\r\n",
+                    src_exe = ps_single_quote(&path_to_string(&new_exe)),
+                    dst_exe = ps_single_quote(&path_to_string(&cur_exe)),
+                    cur_dir = ps_single_quote(&path_to_string(cur_dir)),
+                    work_dir = ps_single_quote(&path_to_string(&work_dir)),
+                );
+
+                // Write UTF-8 with BOM so Windows PowerShell 5.1 parses Chinese paths cleanly
+                let script_path = work_dir.join("apply_update.ps1");
+                let mut script_bytes = vec![0xEF, 0xBB, 0xBF];
+                script_bytes.extend_from_slice(ps_script.as_bytes());
+                std::fs::write(&script_path, script_bytes)
+                    .map_err(|e| format!("写入更新脚本失败: {e}"))?;
+
+                Command::new("powershell")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .args([
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        &path_to_string(&script_path),
+                    ])
+                    .spawn()
+                    .map_err(|e| format!("启动更新替换进程失败: {e}"))?;
+
+                return Ok(InstallUpdateResult {
+                    action: "restarting".into(),
+                    file_path: path_to_string(&cur_exe),
+                });
+            }
+
+            // Windows Installer (.exe / .msi): launch installer directly and let frontend exit cleanly
+            emit_progress("installing", downloaded, downloaded);
+            Command::new("cmd")
+                .creation_flags(CREATE_NO_WINDOW)
+                .args(["/C", "start", "", &path_to_string(&final_path)])
+                .spawn()
+                .map_err(|e| format!("启动安装程序失败: {e}"))?;
+
+            return Ok(InstallUpdateResult {
+                action: "installer-launched".into(),
+                file_path: path_to_string(&final_path),
+            });
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            emit_progress("installing", downloaded, downloaded);
+            let target_path = if let Some(dl_dir) = dirs::download_dir() {
+                let dst = dl_dir.join(&asset_name);
+                if std::fs::copy(&final_path, &dst).is_ok() {
+                    let _ = std::fs::remove_dir_all(&work_dir);
+                    dst
+                } else {
+                    final_path
+                }
+            } else {
+                final_path
+            };
+
+            #[cfg(target_os = "macos")]
+            {
+                let _ = Command::new("open").arg(&target_path).spawn();
+            }
+            #[cfg(target_os = "linux")]
+            {
+                if let Some(parent) = target_path.parent() {
+                    let _ = Command::new("xdg-open").arg(parent).spawn();
+                }
+            }
+
+            Ok(InstallUpdateResult {
+                action: "downloaded".into(),
+                file_path: path_to_string(&target_path),
+            })
+        }
+    })
+    .await
+    .map_err(|e| format!("更新任务异常: {e}"))?
 }
 
 #[cfg(test)]
