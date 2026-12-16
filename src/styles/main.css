@@ -104,17 +104,17 @@ select {
   background: var(--bg-surface);
   color: var(--text-primary);
 }
-.editor-wrapper[data-edit-mode="source"] .cm-editor,
-.editor-wrapper[data-edit-mode="source"] .cm-scroller {
-  font-family: var(--font-code);
-}
 .cm-editor.cm-focused {
   outline: none;
 }
-.cm-scroller {
+.cm-editor .cm-scroller {
   overflow: auto;
-  font-family: var(--font-prose);
+  font-family: var(--font-prose) !important;
   line-height: var(--editor-line-height) !important;
+}
+.editor-wrapper[data-edit-mode="source"] .cm-editor,
+.editor-wrapper[data-edit-mode="source"] .cm-scroller {
+  font-family: var(--font-code) !important;
 }
 .cm-editor .cm-content {
   flex: 1 1 auto;

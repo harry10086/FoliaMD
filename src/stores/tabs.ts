@@ -1169,6 +1169,9 @@ export const useTabsStore = defineStore("tabs", () => {
     pane.tabs.splice(idx, 1);
     if (tab.kind === "terminal") {
       void import("@/core/terminal/terminalRegistry").then((m) => m.destroyTerminalInstance(tab.id));
+    } else {
+      // Release large document buffers immediately so closed tabs cannot retain MBs in closures
+      tab.content = "";
     }
     if (tab.isExternal) {
       void syncStandaloneRoots();

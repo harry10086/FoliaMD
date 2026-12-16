@@ -38,6 +38,7 @@ import {
   FileUp,
   FileCode2,
   AlertTriangle,
+  ImageOff,
 } from "lucide-vue-next";
 import FileTreeNode from "./FileTreeNode.vue";
 import {
@@ -48,6 +49,7 @@ import {
   type LineEnding,
   type NoteTemplateInfo,
   type SearchMatch,
+  type UnusedImageItem,
 } from "@/core/ipc/client";
 import {
   NO_TEMPLATE_SENTINEL,
@@ -1226,10 +1228,146 @@ async function handleCopyNode() {
   }
 }
 
+const imageCleanupBackdropDown = ref(false);
+const imageCleanupModal = reactive<{
+  open: boolean;
+  mode: "delete-note" | "workspace-cleanup";
+  workspaceId: string;
+  workspaceName: string;
+  noteNode: FileNode | null;
+  items: UnusedImageItem[];
+  selectedPaths: Set<string>;
+  applying: boolean;
+}>({
+  open: false,
+  mode: "workspace-cleanup",
+  workspaceId: "",
+  workspaceName: "",
+  noteNode: null,
+  items: [],
+  selectedPaths: new Set<string>(),
+  applying: false,
+});
+
+function formatImageSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${bytes} B`;
+}
+
+const cleanupSelectedCount = computed(() => imageCleanupModal.selectedPaths.size);
+const cleanupSelectedBytes = computed(() =>
+  imageCleanupModal.items.reduce(
+    (sum, item) => (imageCleanupModal.selectedPaths.has(item.path) ? sum + item.sizeBytes : sum),
+    0
+  )
+);
+
+function toggleCleanupImage(path: string) {
+  const next = new Set(imageCleanupModal.selectedPaths);
+  if (next.has(path)) next.delete(path);
+  else next.add(path);
+  imageCleanupModal.selectedPaths = next;
+}
+
+function toggleAllCleanupImages() {
+  if (imageCleanupModal.selectedPaths.size === imageCleanupModal.items.length) {
+    imageCleanupModal.selectedPaths = new Set();
+  } else {
+    imageCleanupModal.selectedPaths = new Set(imageCleanupModal.items.map((i) => i.path));
+  }
+}
+
+async function handleCleanWorkspaceUnusedImages() {
+  const ws = ctxMenu.workspace;
+  closeContextMenu();
+  if (!ws || !isTauriRuntime()) return;
+  try {
+    tabsStore.showToast(t("sidebar.scanningUnusedImages"), 1800);
+    const items = await ipc.findWorkspaceUnusedImages(ws.rootPath);
+    if (items.length === 0) {
+      tabsStore.showToast(t("sidebar.noUnusedImages"), 2600);
+      return;
+    }
+    imageCleanupModal.mode = "workspace-cleanup";
+    imageCleanupModal.workspaceId = ws.id;
+    imageCleanupModal.workspaceName = ws.name;
+    imageCleanupModal.noteNode = null;
+    imageCleanupModal.items = items;
+    imageCleanupModal.selectedPaths = new Set(items.map((i) => i.path));
+    imageCleanupModal.applying = false;
+    imageCleanupModal.open = true;
+  } catch (err) {
+    tabsStore.showToast(t("sidebar.scanUnusedImagesFailed", { msg: parseIpcError(err).message }), 3500);
+  }
+}
+
+async function confirmImageCleanup(includeImages: boolean) {
+  if (imageCleanupModal.applying) return;
+  imageCleanupModal.applying = true;
+  try {
+    const selected = includeImages ? Array.from(imageCleanupModal.selectedPaths) : [];
+    if (imageCleanupModal.mode === "delete-note" && imageCleanupModal.noteNode) {
+      const node = imageCleanupModal.noteNode;
+      await ipc.deleteToTrash(node.path);
+      tabsStore.handlePathDeleted(node.path);
+      let imgCount = 0;
+      if (selected.length > 0) {
+        imgCount = await ipc.deletePathsToTrash(selected);
+        for (const p of selected) tabsStore.handlePathDeleted(p);
+      }
+      await wsStore.refreshWorkspace(node.workspaceId);
+      imageCleanupModal.open = false;
+      tabsStore.showToast(
+        imgCount > 0
+          ? t("sidebar.movedToTrashWithImages", { name: node.name, count: imgCount })
+          : t("sidebar.movedToTrash", { name: node.name }),
+        3200
+      );
+    } else if (imageCleanupModal.mode === "workspace-cleanup") {
+      if (selected.length === 0) {
+        imageCleanupModal.open = false;
+        return;
+      }
+      const deletedCount = await ipc.deletePathsToTrash(selected);
+      for (const p of selected) tabsStore.handlePathDeleted(p);
+      await wsStore.refreshWorkspace(imageCleanupModal.workspaceId);
+      imageCleanupModal.open = false;
+      tabsStore.showToast(t("sidebar.cleanedUnusedImages", { count: deletedCount }), 3200);
+    }
+  } catch (err) {
+    tabsStore.showToast(t("sidebar.deleteFailed", { msg: parseIpcError(err).message }), 3500);
+  } finally {
+    imageCleanupModal.applying = false;
+  }
+}
+
 async function handleDeleteNode() {
   const node = ctxMenu.node;
+  const ws = ctxMenu.workspace;
   closeContextMenu();
   if (!node) return;
+
+  // When deleting a Markdown note, check for exclusive (unshared) local images first
+  if (node.kind === "markdown" && ws && isTauriRuntime()) {
+    try {
+      const exclusive = await ipc.findNoteExclusiveImages(node.path, ws.rootPath);
+      if (exclusive.length > 0) {
+        imageCleanupModal.mode = "delete-note";
+        imageCleanupModal.workspaceId = ws.id;
+        imageCleanupModal.workspaceName = ws.name;
+        imageCleanupModal.noteNode = node;
+        imageCleanupModal.items = exclusive;
+        imageCleanupModal.selectedPaths = new Set(exclusive.map((i) => i.path));
+        imageCleanupModal.applying = false;
+        imageCleanupModal.open = true;
+        return;
+      }
+    } catch {
+      // Fallback to deleting only the note if scanning fails
+    }
+  }
+
   try {
     await ipc.deleteToTrash(node.path);
     tabsStore.handlePathDeleted(node.path);
@@ -1735,6 +1873,9 @@ async function handleDropMove(payload: { srcPath: string; destDir: string }) {
             <button class="ctx-item" @click="openFolderTemplateModal()">
               <FileCode2 :size="14" /> {{ t("sidebar.ctxSetFolderTemplate") }}
             </button>
+            <button v-if="ctxIsWorkspaceRoot" class="ctx-item" @click="handleCleanWorkspaceUnusedImages()">
+              <ImageOff :size="14" /> {{ t("sidebar.ctxCleanUnusedImages") }}
+            </button>
             <div class="ctx-sep" />
             <div class="ctx-section-label">
               <ArrowUpDown :size="12" />
@@ -1910,6 +2051,87 @@ async function handleDropMove(payload: { srcPath: string; destDir: string }) {
             <button class="btn-ghost" :disabled="linkUpdateModal.applying" @click="linkUpdateModal.open = false">{{ t("sidebar.linkUpdateKeep") }}</button>
             <button class="primary-btn" :disabled="linkUpdateModal.applying" @click="confirmLinkUpdates">
               {{ linkUpdateModal.applying ? t("sidebar.linkUpdateApplying") : t("sidebar.linkUpdateConfirm", { count: linkUpdateModal.totalCount }) }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div
+        v-if="imageCleanupModal.open"
+        class="modal-backdrop"
+        @mousedown="imageCleanupBackdropDown = $event.target === $event.currentTarget"
+        @mouseup="if (imageCleanupBackdropDown && $event.target === $event.currentTarget && !imageCleanupModal.applying) imageCleanupModal.open = false; imageCleanupBackdropDown = false"
+      >
+        <div class="prompt-dialog link-update-dialog">
+          <h3>
+            {{
+              imageCleanupModal.mode === "delete-note"
+                ? t("sidebar.deleteNoteImagesTitle")
+                : t("sidebar.unusedImagesTitle", { name: imageCleanupModal.workspaceName })
+            }}
+          </h3>
+          <p class="link-update-desc">
+            {{
+              imageCleanupModal.mode === "delete-note"
+                ? t("sidebar.deleteNoteImagesDesc", {
+                    name: imageCleanupModal.noteNode?.name ?? "",
+                    count: imageCleanupModal.items.length,
+                  })
+                : t("sidebar.unusedImagesDesc", {
+                    count: imageCleanupModal.items.length,
+                    size: formatImageSize(cleanupSelectedBytes),
+                  })
+            }}
+          </p>
+          <div class="img-clean-toolbar">
+            <label class="img-clean-select-all">
+              <input
+                type="checkbox"
+                :checked="cleanupSelectedCount === imageCleanupModal.items.length && imageCleanupModal.items.length > 0"
+                @change="toggleAllCleanupImages"
+              />
+              <span>{{ t("sidebar.unusedImagesSelectAll", { selected: cleanupSelectedCount, total: imageCleanupModal.items.length }) }}</span>
+            </label>
+            <span class="img-clean-total-size">{{ formatImageSize(cleanupSelectedBytes) }}</span>
+          </div>
+          <div class="link-update-list">
+            <label
+              v-for="item in imageCleanupModal.items"
+              :key="item.path"
+              class="link-update-row img-clean-row"
+              :title="item.path"
+            >
+              <input
+                type="checkbox"
+                :checked="imageCleanupModal.selectedPaths.has(item.path)"
+                @change="toggleCleanupImage(item.path)"
+              />
+              <span class="link-update-name">{{ item.relativePath }}</span>
+              <span class="badge">{{ formatImageSize(item.sizeBytes) }}</span>
+            </label>
+          </div>
+          <div class="prompt-actions">
+            <button class="btn-ghost" :disabled="imageCleanupModal.applying" @click="imageCleanupModal.open = false">
+              {{ t("common.cancel") }}
+            </button>
+            <button
+              v-if="imageCleanupModal.mode === 'delete-note'"
+              class="btn-ghost"
+              :disabled="imageCleanupModal.applying"
+              @click="confirmImageCleanup(false)"
+            >
+              {{ t("sidebar.deleteNoteOnlyBtn") }}
+            </button>
+            <button
+              class="primary-btn danger-btn"
+              :disabled="imageCleanupModal.applying || (imageCleanupModal.mode === 'workspace-cleanup' && cleanupSelectedCount === 0)"
+              @click="confirmImageCleanup(true)"
+            >
+              {{
+                imageCleanupModal.mode === "delete-note"
+                  ? t("sidebar.deleteNoteAndImagesBtn", { count: cleanupSelectedCount })
+                  : t("sidebar.cleanSelectedImagesBtn", { count: cleanupSelectedCount })
+              }}
             </button>
           </div>
         </div>
@@ -2716,7 +2938,12 @@ async function handleDropMove(payload: { srcPath: string; destDir: string }) {
 .link-update-desc code { font-family: var(--font-code); font-size: 12px; padding: 1px 5px; border-radius: 4px; background: var(--bg-surface); color: var(--text-primary); }
 .link-update-list { max-height: 190px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-surface); padding: 4px; display: flex; flex-direction: column; gap: 2px; }
 .link-update-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: 4px; font-size: 12.5px; color: var(--text-primary); }
-.link-update-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.link-update-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.img-clean-toolbar { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; padding: 0 2px; }
+.img-clean-select-all { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+.img-clean-total-size { font-family: var(--font-editor); font-size: 11.5px; color: var(--text-muted); }
+.img-clean-row { cursor: pointer; }
+.danger-btn { background: var(--danger) !important; border-color: var(--danger) !important; color: #ffffff !important; }
 .primary-btn { display: inline-flex; align-items: center; gap: 5px; padding: 6px 14px; border: none; border-radius: var(--radius-pill); background: var(--accent); color: #ffffff; font-size: 13px; font-weight: 500; cursor: pointer; }
 .btn-ghost { padding: 6px 14px; border: 1px solid var(--border-color); border-radius: var(--radius-pill); background: transparent; color: var(--text-secondary); font-size: 13px; cursor: pointer; }
 </style>

@@ -76,6 +76,13 @@ export interface InstallUpdateResult {
   filePath: string;
 }
 
+export interface UnusedImageItem {
+  name: string;
+  path: string;
+  relativePath: string;
+  sizeBytes: number;
+}
+
 export interface NoteTemplateInfo {
   name: string;
   fileName: string;
@@ -647,5 +654,17 @@ export const ipc = {
     return listen<UpdateProgressEvent>("update:progress", (e) => {
       if (e.payload) cb(e.payload);
     });
+  },
+
+  findNoteExclusiveImages(notePath: string, workspaceRoot: string): Promise<UnusedImageItem[]> {
+    return invoke<UnusedImageItem[]>("find_note_exclusive_images", { notePath, workspaceRoot });
+  },
+
+  findWorkspaceUnusedImages(workspaceRoot: string): Promise<UnusedImageItem[]> {
+    return invoke<UnusedImageItem[]>("find_workspace_unused_images", { workspaceRoot });
+  },
+
+  deletePathsToTrash(paths: string[]): Promise<number> {
+    return invoke<number>("delete_paths_to_trash", { paths });
   },
 };

@@ -544,6 +544,22 @@ pub fn delete_to_trash(path: &Path) -> Result<(), FoliaError> {
     trash::delete(&canon).map_err(|e| FoliaError::Trash(e.to_string()))
 }
 
+pub fn delete_all_to_trash(paths: &[PathBuf]) -> Result<(), FoliaError> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut canonicalized = Vec::with_capacity(paths.len());
+    for p in paths {
+        if let Ok(c) = canonicalize_clean(p) {
+            canonicalized.push(c);
+        }
+    }
+    if canonicalized.is_empty() {
+        return Ok(());
+    }
+    trash::delete_all(&canonicalized).map_err(|e| FoliaError::Trash(e.to_string()))
+}
+
 pub fn list_attachments(note_path: &Path) -> Result<Vec<AttachmentItem>, FoliaError> {
     let canon = canonicalize_clean(note_path)?;
     let doc_dir = if canon.is_dir() {

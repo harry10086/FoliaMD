@@ -408,8 +408,11 @@ function onCustomColorInput(key: keyof CustomThemeColors, e: Event) {
 }
 
 function adjustScale(delta: number) {
-  const next = Math.round((settings.state.uiScale + delta) * 10) / 10;
+  const next = Math.round((settings.state.uiScale + delta) * 100) / 100;
   settings.state.uiScale = Math.max(0.8, Math.min(1.5, next));
+}
+function resetScale() {
+  settings.state.uiScale = 1.0;
 }
 
 function isShortcutCustomized(id: string): boolean {
@@ -856,9 +859,13 @@ onBeforeUnmount(() => {
             <div class="form-row">
               <span class="row-label">{{ t("settings.uiScale") }}</span>
               <div class="stepper">
-                <button @click="adjustScale(-0.1)">-</button>
-                <span>{{ settings.state.uiScale.toFixed(1) }}</span>
-                <button @click="adjustScale(0.1)">+</button>
+                <button @click="adjustScale(-0.05)">-</button>
+                <span
+                  class="stepper-val-reset"
+                  :title="t('settings.uiScaleResetTip')"
+                  @click="resetScale"
+                >{{ Math.round(settings.state.uiScale * 100) }}%</span>
+                <button @click="adjustScale(0.05)">+</button>
               </div>
             </div>
           </div>
@@ -1788,4 +1795,6 @@ onBeforeUnmount(() => {
 @keyframes urSlide { 0% { transform: translateX(-100%); } 100% { transform: translateX(240%); } }
 .ur-status-ok { margin: 8px 0 0; font-size: 12px; color: var(--accent); font-weight: 500; }
 .ur-status-err { margin: 8px 0 0; font-size: 12px; color: var(--danger); }
+.stepper-val-reset { min-width: 44px; text-align: center; cursor: pointer; user-select: none; }
+.stepper-val-reset:hover { color: var(--accent); }
 </style>

@@ -1782,6 +1782,621 @@ pub async fn download_and_install_update(
     .map_err(|e| format!("更新任务异常: {e}"))?
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnusedImageItem {
+    pub name: String,
+    pub path: String,
+    pub relative_path: String,
+    pub size_bytes: u64,
+}
+
+fn is_image_file_path(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    matches!(fs::classify_extension(ext), fs::FileKind::Image)
+}
+
+fn clean_raw_image_ref(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("data:")
+        || lower.starts_with("blob:")
+        || lower.starts_with("mailto:")
+    {
+        return None;
+    }
+    let stripped = trimmed
+        .strip_prefix("file:///")
+        .or_else(|| trimmed.strip_prefix("file://"))
+        .unwrap_or(trimmed);
+    let no_frag = stripped
+        .split_once('#')
+        .map(|(p, _)| p)
+        .unwrap_or(stripped);
+    let no_query = no_frag
+        .split_once('?')
+        .map(|(p, _)| p)
+        .unwrap_or(no_frag)
+        .trim();
+    if no_query.is_empty() {
+        return None;
+    }
+    let decoded = percent_encoding::percent_decode_str(no_query)
+        .decode_utf8()
+        .map(|c| c.into_owned())
+        .unwrap_or_else(|_| no_query.to_string());
+    let unescaped = decoded.replace("&amp;", "&");
+    if unescaped.is_empty() {
+        None
+    } else {
+        Some(unescaped)
+    }
+}
+
+/// Extract all local image references from Markdown content:
+/// 1) `![alt](path)` and `![alt](<path with spaces> "title")`
+/// 2) Obsidian wikilinks `![[target]]` / `![[target|alias]]`
+/// 3) HTML `<img ... src="...">` / `<img ... src='...'>`
+fn extract_local_image_refs(content: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = content.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        // 1) Obsidian `![[...]]`
+        if i + 2 < len && bytes[i] == b'!' && bytes[i + 1] == b'[' && bytes[i + 2] == b'[' {
+            if let Some(end_rel) = content[i + 3..].find("]]") {
+                let inner = &content[i + 3..i + 3 + end_rel];
+                if !inner.contains('\n') {
+                    let target = inner.split('|').next().unwrap_or("").trim();
+                    if let Some(cleaned) = clean_raw_image_ref(target) {
+                        out.push(cleaned);
+                    }
+                    i += 3 + end_rel + 2;
+                    continue;
+                }
+            }
+        }
+
+        // 2) Standard Markdown `![alt](dest)`
+        if i + 1 < len && bytes[i] == b'!' && bytes[i + 1] == b'[' {
+            if let Some(alt_end_rel) = content[i + 2..].find(']') {
+                let after_alt = i + 2 + alt_end_rel + 1;
+                if after_alt < len && bytes[after_alt] == b'(' {
+                    let rest = &content[after_alt + 1..];
+                    let line_end = rest.find('\n').unwrap_or(rest.len());
+                    let line_slice = &rest[..line_end];
+                    // Handle `(<path with spaces>)` vs `(path "title")`
+                    if let Some(stripped_angle) = line_slice.trim_start().strip_prefix('<') {
+                        if let Some(angle_end) = stripped_angle.find('>') {
+                            let dest = &stripped_angle[..angle_end];
+                            if let Some(cleaned) = clean_raw_image_ref(dest) {
+                                out.push(cleaned);
+                            }
+                            if let Some(paren_end) = line_slice.find(')') {
+                                i = after_alt + 1 + paren_end + 1;
+                                continue;
+                            }
+                        }
+                    } else if let Some(paren_end) = line_slice.find(')') {
+                        let raw_dest = line_slice[..paren_end].trim();
+                        // Strip optional title `"..."` or `'...'`
+                        let dest_only = if let Some(q_idx) = raw_dest.find(" \"") {
+                            raw_dest[..q_idx].trim()
+                        } else if let Some(q_idx) = raw_dest.find(" '") {
+                            raw_dest[..q_idx].trim()
+                        } else {
+                            raw_dest
+                        };
+                        if let Some(cleaned) = clean_raw_image_ref(dest_only) {
+                            out.push(cleaned);
+                        }
+                        i = after_alt + 1 + paren_end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // 3) HTML `<img ... src="...">`
+        if i + 4 < len
+            && bytes[i] == b'<'
+            && bytes[i + 1].eq_ignore_ascii_case(&b'i')
+            && bytes[i + 2].eq_ignore_ascii_case(&b'm')
+            && bytes[i + 3].eq_ignore_ascii_case(&b'g')
+            && (bytes[i + 4].is_ascii_whitespace() || bytes[i + 4] == b'/')
+        {
+            if let Some(tag_end_rel) = content[i..].find('>') {
+                let tag = &content[i..i + tag_end_rel + 1];
+                let lower_tag = tag.to_ascii_lowercase();
+                if let Some(src_pos) = lower_tag.find("src=") {
+                    let after_eq = tag[src_pos + 4..].trim_start();
+                    let quote = after_eq.as_bytes().first().copied();
+                    if quote == Some(b'"') || quote == Some(b'\'') {
+                        let q_char = quote.unwrap() as char;
+                        if let Some(val_end) = after_eq[1..].find(q_char) {
+                            let raw_src = &after_eq[1..1 + val_end];
+                            if let Some(cleaned) = clean_raw_image_ref(raw_src) {
+                                out.push(cleaned);
+                            }
+                        }
+                    }
+                }
+                i += tag_end_rel + 1;
+                continue;
+            }
+        }
+
+        i += 1;
+    }
+
+    out
+}
+
+fn resolve_note_image_to_disk(
+    note_path: &Path,
+    raw_ref: &str,
+    roots: &[PathBuf],
+) -> Option<PathBuf> {
+    let normalized = raw_ref.replace('/', std::path::MAIN_SEPARATOR_STR);
+    let candidate = Path::new(&normalized);
+    let doc_dir = note_path.parent()?;
+    let joined = if candidate.is_absolute() && !normalized.starts_with(std::path::MAIN_SEPARATOR) {
+        candidate.to_path_buf()
+    } else if let Some(stripped) = raw_ref.strip_prefix('/') {
+        doc_dir.join(stripped.replace('/', std::path::MAIN_SEPARATOR_STR))
+    } else {
+        doc_dir.join(&normalized)
+    };
+    let note_str = path_to_string(note_path);
+    let resolved = crate::protocol::resolve_asset_path(&joined, Some(&note_str), roots)?;
+    if is_image_file_path(&resolved) {
+        Some(resolved)
+    } else {
+        None
+    }
+}
+
+fn normalize_path_key(path: &Path) -> String {
+    let s = path_to_string(path);
+    #[cfg(target_os = "windows")]
+    {
+        s.to_ascii_lowercase()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        s
+    }
+}
+
+fn has_image_syntax(content: &str) -> bool {
+    if content.contains("![") {
+        return true;
+    }
+    if !content.contains('<') {
+        return false;
+    }
+    let bytes = content.as_bytes();
+    let mut pos = 0;
+    while let Some(rel) = content[pos..].find('<') {
+        let idx = pos + rel;
+        if idx + 4 < bytes.len()
+            && bytes[idx + 1].eq_ignore_ascii_case(&b'i')
+            && bytes[idx + 2].eq_ignore_ascii_case(&b'm')
+            && bytes[idx + 3].eq_ignore_ascii_case(&b'g')
+            && (bytes[idx + 4].is_ascii_whitespace() || bytes[idx + 4] == b'/')
+        {
+            return true;
+        }
+        pos = idx + 1;
+    }
+    false
+}
+
+fn ref_filename_lower(raw_ref: &str) -> Option<String> {
+    let name = raw_ref
+        .rsplit(['/', '\\'])
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(name.to_lowercase())
+}
+
+fn should_descend_workspace_entry(entry: &walkdir::DirEntry) -> bool {
+    if entry.depth() == 0 {
+        return true;
+    }
+    let name = entry.file_name().to_string_lossy();
+    // Skip hidden/system folders like .git, .obsidian, .trash, node_modules
+    !name.starts_with('.')
+        && !matches!(
+            name.as_ref(),
+            "node_modules" | "target" | ".git" | ".svn" | "__pycache__"
+        )
+}
+
+fn collect_workspace_notes(workspace_root: &Path) -> Vec<PathBuf> {
+    let mut notes = Vec::new();
+    for entry in walkdir::WalkDir::new(workspace_root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(should_descend_workspace_entry)
+        .flatten()
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.into_path();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+        if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") {
+            notes.push(path);
+        }
+    }
+    notes
+}
+
+fn collect_workspace_notes_and_images(workspace_root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut notes = Vec::new();
+    let mut images = Vec::new();
+    for entry in walkdir::WalkDir::new(workspace_root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(should_descend_workspace_entry)
+        .flatten()
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.into_path();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+        if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") {
+            notes.push(path);
+        } else if matches!(fs::classify_extension(ext), fs::FileKind::Image) {
+            images.push(path);
+        }
+    }
+    (notes, images)
+}
+
+fn resolve_direct_candidate(note_path: &Path, raw_ref: &str) -> Option<PathBuf> {
+    let normalized = raw_ref.replace('/', std::path::MAIN_SEPARATOR_STR);
+    let candidate = Path::new(&normalized);
+    let doc_dir = note_path.parent()?;
+    let joined = if candidate.is_absolute() && !normalized.starts_with(std::path::MAIN_SEPARATOR) {
+        candidate.to_path_buf()
+    } else if let Some(stripped) = raw_ref.strip_prefix('/') {
+        doc_dir.join(stripped.replace('/', std::path::MAIN_SEPARATOR_STR))
+    } else {
+        doc_dir.join(&normalized)
+    };
+    Some(fs::normalize_lexical(&joined))
+}
+
+fn scan_exclusive_images_for_note(
+    note_path: &Path,
+    workspace_root: &Path,
+    roots: &[PathBuf],
+) -> Result<Vec<UnusedImageItem>, FoliaError> {
+    let canon_note = canonicalize_clean(note_path)?;
+    let canon_root = canonicalize_clean(workspace_root)?;
+    let content = std::fs::read_to_string(&canon_note)?;
+    if !has_image_syntax(&content) {
+        return Ok(Vec::new());
+    }
+    let refs = extract_local_image_refs(&content);
+    if refs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Deduplicate raw refs before touching the filesystem
+    let mut seen_refs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut target_images: std::collections::HashMap<String, PathBuf> =
+        std::collections::HashMap::new();
+    let mut target_filenames: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for r in refs {
+        if !seen_refs.insert(r.clone()) {
+            continue;
+        }
+        if let Some(img_path) = resolve_note_image_to_disk(&canon_note, &r, roots) {
+            if img_path.is_file() {
+                if let Some(fname) = img_path.file_name().map(|n| n.to_string_lossy().to_lowercase()) {
+                    target_filenames.insert(fname);
+                }
+                target_images.insert(normalize_path_key(&img_path), img_path);
+            }
+        }
+    }
+    if target_images.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let note_key = normalize_path_key(&canon_note);
+    // Only walk Markdown notes (no fs::metadata calls on images in the vault)
+    let all_notes = collect_workspace_notes(&canon_root);
+    let target_count = target_images.len();
+
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(8)
+        .min(all_notes.len().max(1));
+    let chunk_size = (all_notes.len() + worker_count - 1) / worker_count;
+
+    let shared_keys: std::collections::HashSet<String> = if all_notes.is_empty() {
+        std::collections::HashSet::new()
+    } else {
+        let all_shared = std::sync::atomic::AtomicBool::new(false);
+        let shared_lock = parking_lot::Mutex::new(std::collections::HashSet::<String>::new());
+
+        std::thread::scope(|s| {
+            for chunk in all_notes.chunks(chunk_size) {
+                let target_images_ref = &target_images;
+                let target_filenames_ref = &target_filenames;
+                let note_key_ref = &note_key;
+                let all_shared_ref = &all_shared;
+                let shared_lock_ref = &shared_lock;
+
+                s.spawn(move || {
+                    let mut local_shared: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    for other_note in chunk {
+                        if all_shared_ref.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
+                        if normalize_path_key(other_note) == *note_key_ref {
+                            continue;
+                        }
+                        let Ok(other_text) = std::fs::read_to_string(other_note) else {
+                            continue;
+                        };
+                        if !has_image_syntax(&other_text) {
+                            continue;
+                        }
+                        for r in extract_local_image_refs(&other_text) {
+                            // Fast filename pre-filter: skip 99.9% of unrelated refs with 0 syscalls
+                            let Some(fname) = ref_filename_lower(&r) else {
+                                continue;
+                            };
+                            if !target_filenames_ref.contains(&fname) {
+                                continue;
+                            }
+                            // Direct lexical hit check before full disk resolution
+                            if let Some(direct) = resolve_direct_candidate(other_note, &r) {
+                                let dk = normalize_path_key(&direct);
+                                if target_images_ref.contains_key(&dk) {
+                                    local_shared.insert(dk);
+                                    continue;
+                                }
+                            }
+                            if let Some(resolved) = resolve_note_image_to_disk(other_note, &r, roots) {
+                                let k = normalize_path_key(&resolved);
+                                if target_images_ref.contains_key(&k) {
+                                    local_shared.insert(k);
+                                }
+                            }
+                        }
+                        if !local_shared.is_empty() {
+                            let mut guard = shared_lock_ref.lock();
+                            guard.extend(local_shared.drain());
+                            if guard.len() >= target_count {
+                                all_shared_ref.store(true, std::sync::atomic::Ordering::Relaxed);
+                                break;
+                            }
+                        }
+                    }
+                    if !local_shared.is_empty() {
+                        let mut guard = shared_lock_ref.lock();
+                        guard.extend(local_shared);
+                    }
+                });
+            }
+        });
+
+        shared_lock.into_inner()
+    };
+
+    let mut exclusive: Vec<UnusedImageItem> = target_images
+        .into_iter()
+        .filter(|(k, _)| !shared_keys.contains(k))
+        .map(|(_, p)| {
+            let size_bytes = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let relative_path = compute_relative_posix(&canon_root, &p);
+            UnusedImageItem {
+                name,
+                path: path_to_string(&p),
+                relative_path,
+                size_bytes,
+            }
+        })
+        .collect();
+    exclusive.sort_by(|a, b| a.relative_path.to_lowercase().cmp(&b.relative_path.to_lowercase()));
+    Ok(exclusive)
+}
+
+fn scan_unused_images_in_workspace(
+    workspace_root: &Path,
+    roots: &[PathBuf],
+) -> Result<Vec<UnusedImageItem>, FoliaError> {
+    let canon_root = canonicalize_clean(workspace_root)?;
+    let (all_notes, all_images) = collect_workspace_notes_and_images(&canon_root);
+    if all_images.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Build in-memory indexes of all workspace images once (avoiding per-ref disk probes)
+    let mut all_image_keys: std::collections::HashSet<String> =
+        std::collections::HashSet::with_capacity(all_images.len());
+    let mut images_by_filename: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::with_capacity(all_images.len());
+    let mut indexed_images: Vec<(String, PathBuf)> = Vec::with_capacity(all_images.len());
+
+    for img_path in all_images {
+        let key = normalize_path_key(&img_path);
+        if let Some(fname) = img_path.file_name().map(|n| n.to_string_lossy().to_lowercase()) {
+            images_by_filename
+                .entry(fname)
+                .or_default()
+                .push(key.clone());
+        }
+        all_image_keys.insert(key.clone());
+        indexed_images.push((key, img_path));
+    }
+
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(8)
+        .min(all_notes.len().max(1));
+    let chunk_size = (all_notes.len() + worker_count - 1) / worker_count;
+
+    let referenced_keys: std::collections::HashSet<String> = if all_notes.is_empty() {
+        std::collections::HashSet::new()
+    } else {
+        let ref_lock = parking_lot::Mutex::new(std::collections::HashSet::<String>::new());
+
+        std::thread::scope(|s| {
+            for chunk in all_notes.chunks(chunk_size) {
+                let all_image_keys_ref = &all_image_keys;
+                let images_by_filename_ref = &images_by_filename;
+                let ref_lock_ref = &ref_lock;
+
+                s.spawn(move || {
+                    let mut local_refs: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    for note in chunk {
+                        let Ok(text) = std::fs::read_to_string(note) else {
+                            continue;
+                        };
+                        if !has_image_syntax(&text) {
+                            continue;
+                        }
+                        for r in extract_local_image_refs(&text) {
+                            // Fast path 1: direct relative/absolute path matches a known workspace image
+                            if let Some(direct) = resolve_direct_candidate(note, &r) {
+                                let dk = normalize_path_key(&direct);
+                                if all_image_keys_ref.contains(&dk) {
+                                    local_refs.insert(dk);
+                                    continue;
+                                }
+                            }
+                            // Fast path 2: check filename index before hitting the filesystem
+                            let Some(fname) = ref_filename_lower(&r) else {
+                                continue;
+                            };
+                            let Some(candidates) = images_by_filename_ref.get(&fname) else {
+                                continue;
+                            };
+                            if candidates.len() == 1 && !r.contains('/') && !r.contains('\\') {
+                                local_refs.insert(candidates[0].clone());
+                                continue;
+                            }
+                            if let Some(resolved) = resolve_note_image_to_disk(note, &r, roots) {
+                                local_refs.insert(normalize_path_key(&resolved));
+                            }
+                        }
+                    }
+                    if !local_refs.is_empty() {
+                        ref_lock_ref.lock().extend(local_refs);
+                    }
+                });
+            }
+        });
+
+        ref_lock.into_inner()
+    };
+
+    let mut unused: Vec<UnusedImageItem> = indexed_images
+        .into_iter()
+        .filter_map(|(k, img_path)| {
+            if referenced_keys.contains(&k) {
+                return None;
+            }
+            let size_bytes = std::fs::metadata(&img_path).map(|m| m.len()).unwrap_or(0);
+            let name = img_path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let relative_path = compute_relative_posix(&canon_root, &img_path);
+            Some(UnusedImageItem {
+                name,
+                path: path_to_string(&img_path),
+                relative_path,
+                size_bytes,
+            })
+        })
+        .collect();
+    unused.sort_by(|a, b| a.relative_path.to_lowercase().cmp(&b.relative_path.to_lowercase()));
+    Ok(unused)
+}
+
+#[tauri::command]
+pub async fn find_note_exclusive_images(
+    state: State<'_, AppRuntimeState>,
+    note_path: String,
+    workspace_root: String,
+) -> Result<Vec<UnusedImageItem>, FoliaError> {
+    let mut roots = state.workspace_roots.read().clone();
+    let ws_root_pb = PathBuf::from(&workspace_root);
+    if !roots.contains(&ws_root_pb) {
+        roots.push(ws_root_pb.clone());
+    }
+    run_blocking_io(move || scan_exclusive_images_for_note(Path::new(&note_path), &ws_root_pb, &roots))
+        .await
+}
+
+#[tauri::command]
+pub async fn find_workspace_unused_images(
+    state: State<'_, AppRuntimeState>,
+    workspace_root: String,
+) -> Result<Vec<UnusedImageItem>, FoliaError> {
+    let mut roots = state.workspace_roots.read().clone();
+    let ws_root_pb = PathBuf::from(&workspace_root);
+    if !roots.contains(&ws_root_pb) {
+        roots.push(ws_root_pb.clone());
+    }
+    run_blocking_io(move || scan_unused_images_in_workspace(&ws_root_pb, &roots)).await
+}
+
+#[tauri::command]
+pub async fn delete_paths_to_trash(paths: Vec<String>) -> Result<usize, FoliaError> {
+    run_blocking_io(move || {
+        let existing: Vec<PathBuf> = paths
+            .into_iter()
+            .map(PathBuf::from)
+            .filter(|pb| pb.exists())
+            .collect();
+        let count = existing.len();
+        if count > 0 {
+            fs::delete_all_to_trash(&existing)?;
+        }
+        Ok(count)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1793,6 +2408,41 @@ mod tests {
         assert_eq!(detect_image_ext_from_bytes(b"RIFF\x00\x00\x00\x00WEBP"), Some("webp"));
         assert_eq!(detect_image_ext_from_bytes(b"<?xml version=\"1.0\"?><svg xmlns=\"...\"></svg>"), Some("svg"));
         assert_eq!(detect_image_ext_from_bytes(b"<html><body>403</body></html>"), None);
+    }
+
+    #[test]
+    fn test_note_exclusive_and_workspace_unused_images() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let assets = root.join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+
+        let img_exclusive = assets.join("only_a.png");
+        let img_shared = assets.join("shared.jpg");
+        let img_unused = assets.join("orphan.webp");
+        let img_html = assets.join("in_html.png");
+        std::fs::write(&img_exclusive, b"png").unwrap();
+        std::fs::write(&img_shared, b"jpg").unwrap();
+        std::fs::write(&img_unused, b"webp").unwrap();
+        std::fs::write(&img_html, b"png").unwrap();
+
+        let note_a = root.join("a.md");
+        let note_b = root.join("b.md");
+        std::fs::write(
+            &note_a,
+            "![e](assets/only_a.png)\n![[shared.jpg|s]]\n<img src=\"assets/in_html.png\" />\n![remote](https://example.com/a.png)\n",
+        )
+        .unwrap();
+        std::fs::write(&note_b, "![s](assets/shared.jpg)\n").unwrap();
+
+        let roots = vec![root.to_path_buf()];
+        let exclusive = scan_exclusive_images_for_note(&note_a, root, &roots).unwrap();
+        let ex_names: Vec<&str> = exclusive.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(ex_names, vec!["in_html.png", "only_a.png"]);
+
+        let unused = scan_unused_images_in_workspace(root, &roots).unwrap();
+        let unused_names: Vec<&str> = unused.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(unused_names, vec!["orphan.webp"]);
     }
 
     #[test]

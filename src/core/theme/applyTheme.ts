@@ -1,4 +1,8 @@
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { isTauriRuntime } from "@/core/ipc/client";
 import { findThemeById, type ThemePalette } from "./themes";
+
+let lastAppliedWebviewZoom: number | null = null;
 import { isMacPlatform, isWindowsPlatform } from "@/core/ipc/client";
 
 export interface CustomThemeColors {
@@ -210,8 +214,23 @@ export function applyThemeToDocument(settings: ThemeSettings): ThemePalette {
   set("--editor-font-size", `${safeFontSize}px`);
   set("--editor-line-height", `${safeLineHeight}`);
   set("--editor-max-width", settings.editorMaxWidth > 0 ? `${settings.editorMaxWidth}px` : "100%");
-  set("--ui-scale", `${settings.uiScale}`);
-  root.style.fontSize = `${Math.round(14 * settings.uiScale)}px`;
+  const safeScale = Number.isFinite(settings.uiScale)
+    ? Math.round(Math.min(1.5, Math.max(0.8, settings.uiScale)) * 100) / 100
+    : 1.0;
+  set("--ui-scale", `${safeScale}`);
+  if (isTauriRuntime()) {
+    root.style.zoom = "";
+    if (lastAppliedWebviewZoom !== safeScale) {
+      lastAppliedWebviewZoom = safeScale;
+      void getCurrentWebview()
+        .setZoom(safeScale)
+        .catch(() => {
+          lastAppliedWebviewZoom = null;
+        });
+    }
+  } else {
+    root.style.zoom = safeScale === 1 ? "" : String(safeScale);
+  }
 
   return theme;
 }
