@@ -898,6 +898,13 @@ onBeforeUnmount(() => {
             <div class="form-row"><span class="row-label">{{ t("settings.showMinimap") }}</span><label class="toggle-wrap"><input type="checkbox" v-model="settings.state.showMinimap" /><span class="toggle-track" /><span class="toggle-text">{{ settings.state.showMinimap ? t("common.on") : t("common.off") }}</span></label></div>
             <div class="form-row"><span class="row-label">{{ t("settings.wordWrap") }}</span><label class="toggle-wrap"><input type="checkbox" v-model="settings.state.wordWrap" /><span class="toggle-track" /><span class="toggle-text">{{ settings.state.wordWrap ? t("common.on") : t("common.off") }}</span></label></div>
             <div class="form-row">
+              <span class="row-label">{{ t("settings.tabSize") }}</span>
+              <div class="segmented">
+                <button :class="{ active: settings.state.tabSize === 2 }" @click="settings.state.tabSize = 2">{{ t("settings.tabSize2") }}</button>
+                <button :class="{ active: settings.state.tabSize === 4 }" @click="settings.state.tabSize = 4">{{ t("settings.tabSize4") }}</button>
+              </div>
+            </div>
+            <div class="form-row">
               <span class="row-label">{{ t("settings.linkInsertFormat") }}</span>
               <div class="segmented">
                 <button :class="{ active: settings.state.linkInsertFormat === 'markdown' }" @click="settings.state.linkInsertFormat = 'markdown'">{{ t("settings.linkFormatMd") }}</button>

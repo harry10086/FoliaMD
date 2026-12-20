@@ -36,6 +36,17 @@ const emit = defineEmits<{
 
 const findInputRef = ref<HTMLInputElement | null>(null);
 const replaceInputRef = ref<HTMLInputElement | null>(null);
+const isComposingQuery = ref(false);
+
+function onFindInput(e: Event) {
+  if (isComposingQuery.value) return;
+  emit("update:query", (e.target as HTMLInputElement).value);
+}
+
+function onFindCompositionEnd(e: CompositionEvent) {
+  isComposingQuery.value = false;
+  emit("update:query", (e.target as HTMLInputElement).value);
+}
 
 function focusFindInput(selectAll = true) {
   nextTick(() => {
@@ -65,6 +76,7 @@ watch(
 );
 
 function onFindKeydown(e: KeyboardEvent) {
+  if (e.isComposing || isComposingQuery.value) return;
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
     const k = e.key.toLowerCase();
     if (k === "f") {
@@ -138,7 +150,9 @@ function onReplaceKeydown(e: KeyboardEvent) {
           class="fb-input"
           :placeholder="t('editor.findPlaceholder')"
           spellcheck="false"
-          @input="emit('update:query', ($event.target as HTMLInputElement).value)"
+          @input="onFindInput"
+          @compositionstart="isComposingQuery = true"
+          @compositionend="onFindCompositionEnd"
           @keydown="onFindKeydown"
         />
         <div class="fb-flags">

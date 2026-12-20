@@ -695,6 +695,22 @@ select {
 .folia-md-table td[rowspan] {
   vertical-align: middle;
 }
+.folia-md-table th p,
+.folia-md-table td p {
+  margin: 0;
+}
+.folia-md-table th p + p,
+.folia-md-table td p + p {
+  margin-top: 4px;
+}
+.folia-md-table sub,
+.folia-md-table sup {
+  font-size: 0.78em;
+  line-height: 0;
+}
+.folia-html-table tbody tr:first-child td {
+  border-top-width: 1px;
+}
 .folia-table-ctx-menu {
   position: fixed;
   z-index: 3600;

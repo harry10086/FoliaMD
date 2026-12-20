@@ -241,6 +241,23 @@ export function parseIpcError(err: unknown): FoliaIpcError {
   return { code: "UNKNOWN", message: err instanceof Error ? err.message : String(err) };
 }
 
+const utf8Decoder = new TextDecoder("utf-8");
+
+function decodeFileDocumentFrame(raw: ArrayBuffer | Uint8Array | FileDocument): FileDocument {
+  if (!(raw instanceof ArrayBuffer) && !(raw instanceof Uint8Array)) {
+    return raw;
+  }
+  const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const metaLen = view.getUint32(0, true);
+  const metaStart = 4;
+  const metaEnd = metaStart + metaLen;
+  const metaJson = utf8Decoder.decode(bytes.subarray(metaStart, metaEnd));
+  const meta = JSON.parse(metaJson) as Omit<FileDocument, "content">;
+  const content = utf8Decoder.decode(bytes.subarray(metaEnd));
+  return { ...meta, content };
+}
+
 export const ipc = {
   registerWorkspaces(roots: string[]): Promise<string[]> {
     return invoke<string[]>("register_workspaces", { roots });
@@ -250,8 +267,9 @@ export const ipc = {
     return invoke<FileNode>("scan_workspace", { workspaceId, rootPath, showHidden });
   },
 
-  readFile(path: string): Promise<FileDocument> {
-    return invoke<FileDocument>("read_file", { path });
+  async readFile(path: string): Promise<FileDocument> {
+    const raw = await invoke<ArrayBuffer | Uint8Array | FileDocument>("read_file", { path });
+    return decodeFileDocumentFrame(raw);
   },
 
   saveFile(params: {

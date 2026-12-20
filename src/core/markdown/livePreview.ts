@@ -1010,6 +1010,106 @@ export function parseDetailsBlock(rawBlock: string): ParsedDetailsBlock {
   return { defaultOpen, summary, bodyMarkdown };
 }
 
+class HtmlTableWidget extends WidgetType {
+  constructor(
+    readonly rawHtml: string,
+    readonly blockFrom: number,
+    readonly blockTo: number,
+    readonly notePath: string | null,
+    readonly cb: LivePreviewCallbacks
+  ) {
+    super();
+  }
+  eq(other: HtmlTableWidget) {
+    return (
+      other.rawHtml === this.rawHtml &&
+      other.blockFrom === this.blockFrom &&
+      other.blockTo === this.blockTo &&
+      other.notePath === this.notePath
+    );
+  }
+  toDOM(view: EditorView) {
+    const shell = document.createElement("div");
+    shell.className = "folia-block-shell";
+    const wrap = document.createElement("div");
+    wrap.className = "folia-md-table-wrap folia-html-table-wrap";
+
+    wrap.innerHTML = sanitizeMarkdownHtml(this.rawHtml);
+    for (const table of Array.from(wrap.querySelectorAll("table"))) {
+      table.classList.add("folia-md-table", "folia-html-table");
+    }
+
+    for (const img of Array.from(wrap.querySelectorAll<HTMLImageElement>("img"))) {
+      const srcAttr = img.getAttribute("src") || "";
+      const resolved = resolveImageSrc(srcAttr, this.notePath);
+      img.src = resolved;
+      img.classList.add("folia-table-img");
+      img.addEventListener("load", () => {
+        if (view.dom.isConnected) {
+          requestAnimationFrame(() => view.requestMeasure());
+        }
+      });
+      img.addEventListener("click", (e) => {
+        if (!e.altKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.cb.onImageClick?.(resolved, img.alt || "");
+        }
+      });
+    }
+
+    for (const a of Array.from(wrap.querySelectorAll<HTMLAnchorElement>("a[href]"))) {
+      const href = a.getAttribute("href") || "";
+      a.classList.add("folia-table-link");
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        if (e.ctrlKey || e.metaKey) {
+          e.stopPropagation();
+          if (href) this.cb.onNavigateLink(href, false);
+        }
+      });
+    }
+
+    let downX = 0;
+    let downY = 0;
+    let downBtn = -1;
+    wrap.addEventListener("mousedown", (e) => {
+      downX = e.clientX;
+      downY = e.clientY;
+      downBtn = e.button;
+    });
+    wrap.addEventListener("mouseup", (e) => {
+      if (downBtn !== 0 || e.button !== 0) return;
+      downBtn = -1;
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) >= 5) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("a, img")) return;
+      const targetPos = Math.min(view.state.doc.length, Math.max(0, this.blockFrom));
+      e.preventDefault();
+      view.focus();
+      view.dispatch({
+        selection: { anchor: targetPos },
+        effects: editorFocusEffect.of(true),
+      });
+    });
+
+    shell.appendChild(wrap);
+    observeWidgetResize(shell, view);
+    return shell;
+  }
+  destroy(dom: HTMLElement) {
+    unobserveWidgetResize(dom);
+  }
+  ignoreEvent(event: Event) {
+    return (
+      event.type === "mousedown" ||
+      event.type === "mouseup" ||
+      event.type === "click" ||
+      event.type === "pointerdown"
+    );
+  }
+}
+
 class DetailsWidget extends WidgetType {
   constructor(
     readonly rawMarkdown: string,
@@ -2500,6 +2600,53 @@ function createBlockWidgetsField(cb: LivePreviewCallbacks) {
               from: blockFrom,
               to: blockTo,
               decoration: Decoration.replace({ widget: new MathWidget(tex, true), block: true }),
+            });
+            ln = endLn + 1;
+            continue;
+          }
+        }
+
+        if (/^<table(?:\s[^>]*)?>/i.test(trimmed)) {
+          let depth = 0;
+          let endLn = ln;
+          let innerFence: string | null = null;
+          while (endLn <= doc.lines) {
+            const lt = doc.line(endLn).text;
+            const ltTrim = lt.trim();
+            if (endLn > ln) {
+              const fm = /^(`{3,}|~{3,})/.exec(ltTrim);
+              if (fm) {
+                if (!innerFence) innerFence = fm[1][0];
+                else if (
+                  ltTrim.startsWith(innerFence.repeat(3)) &&
+                  ltTrim.replace(new RegExp(`\\${innerFence}`, "g"), "").trim() === ""
+                ) {
+                  innerFence = null;
+                }
+              }
+            }
+            if (!innerFence) {
+              const tagRe = /<\/?table(?:\s[^>]*)?>/gi;
+              let m: RegExpExecArray | null;
+              while ((m = tagRe.exec(lt)) !== null) {
+                if (m[0].startsWith("</")) depth--;
+                else depth++;
+              }
+            }
+            if (depth <= 0) break;
+            endLn++;
+          }
+          if (depth === 0 && endLn <= doc.lines) {
+            const blockFrom = line.from;
+            const blockTo = doc.line(endLn).to;
+            const rawHtmlTable = state.sliceDoc(blockFrom, blockTo);
+            entries.push({
+              from: blockFrom,
+              to: blockTo,
+              decoration: Decoration.replace({
+                widget: new HtmlTableWidget(rawHtmlTable, blockFrom, blockTo, notePath, cb),
+                block: true,
+              }),
             });
             ln = endLn + 1;
             continue;

@@ -283,8 +283,13 @@ onBeforeUnmount(() => {
 }
 .terminal-host :deep(.xterm) {
   height: 100%;
+  background: var(--bg-surface);
 }
 .terminal-host :deep(.xterm-viewport) {
-  overflow-y: auto !important;
+  background-color: transparent !important;
+  overflow: hidden !important;
+}
+.terminal-host :deep(.xterm-scrollable-element) {
+  background-color: var(--bg-surface) !important;
 }
 </style>

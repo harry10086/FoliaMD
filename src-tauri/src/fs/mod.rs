@@ -2,7 +2,7 @@ pub mod encoding;
 
 use crate::error::FoliaError;
 use chrono::Local;
-use encoding::{decode_bytes, encode_text, hash_bytes, LineEnding};
+use encoding::{decode_bytes_owned, encode_text, hash_bytes, LineEnding};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -335,7 +335,7 @@ pub fn read_document(path: &Path) -> Result<FileDocument, FoliaError> {
     let canon = canonicalize_clean(path)?;
     let meta = fs::metadata(&canon)?;
     let bytes = fs::read(&canon)?;
-    let decoded = decode_bytes(&bytes);
+    let decoded = decode_bytes_owned(bytes);
     let size_bytes = meta.len();
 
     Ok(FileDocument {
@@ -349,6 +349,44 @@ pub fn read_document(path: &Path) -> Result<FileDocument, FoliaError> {
         size_bytes,
         is_large: size_bytes >= LARGE_FILE_BYTES,
     })
+}
+
+/// Pack a `FileDocument` into a raw binary IPC frame:
+/// `[u32 LE meta_json_len][meta_json_utf8][raw_content_utf8]`.
+/// Avoids JSON-escaping and `JSON.parse` overhead on huge (e.g. 50 MB) files.
+pub fn read_document_ipc_frame(path: &Path) -> Result<Vec<u8>, FoliaError> {
+    let doc = read_document(path)?;
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FileDocMeta {
+        path: String,
+        encoding: String,
+        has_bom: bool,
+        line_ending: LineEnding,
+        hash: String,
+        mtime_ms: u64,
+        size_bytes: u64,
+        is_large: bool,
+    }
+    let meta = FileDocMeta {
+        path: doc.path,
+        encoding: doc.encoding,
+        has_bom: doc.has_bom,
+        line_ending: doc.line_ending,
+        hash: doc.hash,
+        mtime_ms: doc.mtime_ms,
+        size_bytes: doc.size_bytes,
+        is_large: doc.is_large,
+    };
+    let meta_bytes = serde_json::to_vec(&meta)
+        .map_err(|e| FoliaError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
+    let content_bytes = doc.content.into_bytes();
+    let meta_len = meta_bytes.len() as u32;
+    let mut frame = Vec::with_capacity(4 + meta_bytes.len() + content_bytes.len());
+    frame.extend_from_slice(&meta_len.to_le_bytes());
+    frame.extend_from_slice(&meta_bytes);
+    frame.extend_from_slice(&content_bytes);
+    Ok(frame)
 }
 
 pub fn compute_disk_hash(path: &Path) -> Result<String, FoliaError> {

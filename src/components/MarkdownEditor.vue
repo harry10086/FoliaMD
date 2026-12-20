@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from "vue";
-import { Compartment, EditorState } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
 import {
   EditorView,
   keymap,
@@ -11,10 +11,10 @@ import {
   rectangularSelection,
   crosshairCursor,
 } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentLess, indentMore } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { html as htmlLanguage } from "@codemirror/lang-html";
-import { HighlightStyle, syntaxHighlighting, bracketMatching, foldEffect, unfoldEffect } from "@codemirror/language";
+import { HighlightStyle, syntaxHighlighting, bracketMatching, foldEffect, unfoldEffect, indentUnit } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import {
   SearchQuery,
@@ -149,8 +149,32 @@ const foliaHighlightStyle = HighlightStyle.define([
 
 const lineNumbersComp = new Compartment();
 const wordWrapComp = new Compartment();
+const tabSizeComp = new Compartment();
 const livePreviewComp = new Compartment();
 const langComp = new Compartment();
+
+function getTabSize(): 2 | 4 {
+  return settings.state.tabSize === 4 ? 4 : 2;
+}
+
+function buildTabSizeExt(size: 2 | 4) {
+  return [EditorState.tabSize.of(size), indentUnit.of(" ".repeat(size))];
+}
+
+function handleSmartTab(targetView: EditorView): boolean {
+  const { state } = targetView;
+  if (state.readOnly) return false;
+  if (state.selection.ranges.some((r) => !r.empty)) {
+    return indentMore(targetView);
+  }
+  const spaces = " ".repeat(getTabSize());
+  const spec = state.changeByRange((range) => ({
+    changes: { from: range.from, to: range.to, insert: spaces },
+    range: EditorSelection.cursor(range.from + spaces.length),
+  }));
+  targetView.dispatch({ ...spec, userEvent: "input.type", scrollIntoView: true });
+  return true;
+}
 
 function buildLivePreviewExt() {
   if (props.tab.kind !== "markdown") return [];
@@ -242,17 +266,66 @@ function jumpToFootnote(footnoteId: string) {
   tabsStore.showToast(t("editor.footnoteNotFound", { id: footnoteId }));
 }
 
+function jumpToRange(
+  targetView: EditorView,
+  from: number,
+  to: number,
+  yAlign: "center" | "start" = "center"
+) {
+  const scrollEffect = EditorView.scrollIntoView(
+    from,
+    yAlign === "start" ? { y: "start", yMargin: 8 } : { y: "center" }
+  );
+  targetView.dispatch({
+    selection: { anchor: from, head: to },
+    effects: scrollEffect,
+  });
+  if (targetView.state.doc.length >= LARGE_SEARCH_DEBOUNCE_THRESHOLD) {
+    const settle = (remainingTries: number) => {
+      if (view !== targetView) return;
+      const scroller = targetView.scrollDOM;
+      const sRect = scroller.getBoundingClientRect();
+      let visibleOk = false;
+      try {
+        const coords = targetView.coordsAtPos(from);
+        visibleOk =
+          coords !== null &&
+          coords.bottom > sRect.top + 4 &&
+          coords.top < sRect.bottom - 4;
+      } catch {
+        visibleOk = false;
+      }
+      if (!visibleOk && remainingTries > 0) {
+        try {
+          const block = targetView.lineBlockAt(from);
+          const targetTop =
+            yAlign === "start"
+              ? Math.max(0, block.top - 8)
+              : Math.max(0, block.top - scroller.clientHeight / 2 + block.height / 2);
+          scroller.scrollTop = targetTop;
+        } catch {
+          // ignore
+        }
+        targetView.dispatch({ effects: scrollEffect });
+        targetView.requestMeasure();
+        requestAnimationFrame(() => settle(remainingTries - 1));
+        return;
+      }
+      const curTop = scroller.scrollTop;
+      scroller.scrollTop = curTop >= 1 ? curTop - 1 : curTop + 1;
+      scroller.scrollTop = curTop;
+      targetView.requestMeasure();
+      updateScrollMetrics();
+    };
+    requestAnimationFrame(() => settle(3));
+  }
+}
+
 function scrollToLine(lineNumber: number, yAlign: "center" | "start" = "center") {
   if (!view) return;
   const clamped = Math.max(1, Math.min(lineNumber, view.state.doc.lines));
   const line = view.state.doc.line(clamped);
-  view.dispatch({
-    selection: { anchor: line.from },
-    effects: EditorView.scrollIntoView(
-      line.from,
-      yAlign === "start" ? { y: "start", yMargin: 8 } : { y: "center" }
-    ),
-  });
+  jumpToRange(view, line.from, line.from, yAlign);
   view.focus();
 }
 
@@ -401,6 +474,172 @@ function handleStickyToggleFold(lineNum: number) {
   requestAnimationFrame(() => updateScrollMetrics());
 }
 
+// Fast literal search caches (allocated lazily only while find bar is open; freed on close/unmount/docChange)
+const LARGE_SEARCH_DEBOUNCE_THRESHOLD = 1024 * 1024; // 1 MB
+const LARGE_SEARCH_DEBOUNCE_MS = 220;
+let docMatchesTabContent = true;
+let cachedFlatDoc: string | null = null;
+let cachedLowerDoc: string | null = null;
+let lastAppliedQuerySig = "";
+let searchSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let findCountTimer: ReturnType<typeof setTimeout> | null = null;
+let findCountJobSeq = 0;
+let suppressSelectionFindCount = false;
+
+function clearSearchCaches() {
+  cachedFlatDoc = null;
+  cachedLowerDoc = null;
+}
+
+function cancelPendingSearchTimers() {
+  if (searchSyncTimer !== null) {
+    clearTimeout(searchSyncTimer);
+    searchSyncTimer = null;
+  }
+  if (findCountTimer !== null) {
+    clearTimeout(findCountTimer);
+    findCountTimer = null;
+  }
+  findCountJobSeq++;
+}
+
+function buildSearchQuerySig(): string {
+  return `${findCaseSensitive.value ? 1 : 0}|${findWholeWord.value ? 1 : 0}|${findRegexp.value ? 1 : 0}|${findQuery.value}\u0000${findReplaceText.value}`;
+}
+
+function isWordCharCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code >= 0x80
+  );
+}
+
+function hasCasedChars(str: string): boolean {
+  return str.toLowerCase() !== str.toUpperCase();
+}
+
+function getSearchHaystack(caseSensitive: boolean, queryText: string): { text: string; needle: string; original: string } | null {
+  if (!view) return null;
+  if (cachedFlatDoc === null) {
+    // Reuse props.tab.content directly when unmodified to avoid duplicating a 50MB string in RAM
+    cachedFlatDoc =
+      docMatchesTabContent && props.tab.content.length === view.state.doc.length
+        ? props.tab.content
+        : view.state.doc.toString();
+  }
+  if (caseSensitive || !hasCasedChars(queryText)) {
+    return { text: cachedFlatDoc, needle: queryText, original: cachedFlatDoc };
+  }
+  if (cachedLowerDoc === null) {
+    cachedLowerDoc = cachedFlatDoc.toLowerCase();
+  }
+  const needleLower = queryText.toLowerCase();
+  // Guard against rare Unicode case-folding length changes (e.g., Turkish İ)
+  if (cachedLowerDoc.length !== cachedFlatDoc.length || needleLower.length !== queryText.length) {
+    return null;
+  }
+  return { text: cachedLowerDoc, needle: needleLower, original: cachedFlatDoc };
+}
+
+function isWholeWordHit(text: string, from: number, to: number): boolean {
+  const before = from > 0 ? text.charCodeAt(from - 1) : 0;
+  const after = to < text.length ? text.charCodeAt(to) : 0;
+  return !isWordCharCode(before) && !isWordCharCode(after);
+}
+
+function findNextFastLiteral(fromPos: number, wrap = true): { from: number; to: number } | null {
+  const queryText = findQuery.value;
+  if (!queryText) return null;
+  const hay = getSearchHaystack(findCaseSensitive.value, queryText);
+  if (!hay) return null;
+  const { text, needle, original } = hay;
+  const len = needle.length;
+  const startPos = Math.max(0, Math.min(fromPos, text.length));
+  const checkWhole = findWholeWord.value;
+
+  let idx = text.indexOf(needle, startPos);
+  while (idx !== -1) {
+    if (!checkWhole || isWholeWordHit(original, idx, idx + len)) {
+      return { from: idx, to: idx + len };
+    }
+    idx = text.indexOf(needle, idx + 1);
+  }
+  if (wrap && startPos > 0) {
+    idx = text.indexOf(needle, 0);
+    while (idx !== -1 && idx < startPos) {
+      if (!checkWhole || isWholeWordHit(original, idx, idx + len)) {
+        return { from: idx, to: idx + len };
+      }
+      idx = text.indexOf(needle, idx + 1);
+    }
+  }
+  return null;
+}
+
+function findPrevFastLiteral(beforePos: number, wrap = true): { from: number; to: number } | null {
+  const queryText = findQuery.value;
+  if (!queryText) return null;
+  const hay = getSearchHaystack(findCaseSensitive.value, queryText);
+  if (!hay) return null;
+  const { text, needle, original } = hay;
+  const len = needle.length;
+  const maxStart = Math.min(beforePos, text.length) - len;
+  const checkWhole = findWholeWord.value;
+
+  if (maxStart >= 0) {
+    let idx = text.lastIndexOf(needle, maxStart);
+    while (idx !== -1) {
+      if (!checkWhole || isWholeWordHit(original, idx, idx + len)) {
+        return { from: idx, to: idx + len };
+      }
+      if (idx === 0) break;
+      idx = text.lastIndexOf(needle, idx - 1);
+    }
+  }
+  if (wrap) {
+    let idx = text.lastIndexOf(needle, text.length);
+    while (idx !== -1 && idx > maxStart) {
+      if (!checkWhole || isWholeWordHit(original, idx, idx + len)) {
+        return { from: idx, to: idx + len };
+      }
+      if (idx === 0) break;
+      idx = text.lastIndexOf(needle, idx - 1);
+    }
+  }
+  return null;
+}
+
+function countFastLiteral(selFrom: number, selTo: number): { total: number; current: number } | null {
+  const queryText = findQuery.value;
+  if (!queryText) return { total: 0, current: 0 };
+  const hay = getSearchHaystack(findCaseSensitive.value, queryText);
+  if (!hay) return null;
+  const { text, needle, original } = hay;
+  const len = needle.length;
+  const checkWhole = findWholeWord.value;
+
+  let total = 0;
+  let current = 0;
+  let idx = text.indexOf(needle, 0);
+  while (idx !== -1) {
+    if (!checkWhole || isWholeWordHit(original, idx, idx + len)) {
+      total++;
+      const to = idx + len;
+      if (current === 0 && (idx === selFrom && to === selTo)) {
+        current = total;
+      } else if (current === 0 && idx >= selFrom) {
+        current = total;
+      }
+      if (total >= 1000) break;
+    }
+    idx = text.indexOf(needle, idx + len);
+  }
+  return { total, current };
+}
+
 function buildCurrentSearchQuery(): SearchQuery {
   return new SearchQuery({
     search: findQuery.value,
@@ -409,6 +648,14 @@ function buildCurrentSearchQuery(): SearchQuery {
     wholeWord: findWholeWord.value,
     regexp: findRegexp.value,
   });
+}
+
+function applySearchQueryIfChanged(q: SearchQuery) {
+  if (!view) return;
+  const sig = buildSearchQuerySig();
+  if (sig === lastAppliedQuerySig) return;
+  lastAppliedQuerySig = sig;
+  view.dispatch({ effects: setSearchQuery.of(q) });
 }
 
 function recomputeFindCounts(q: SearchQuery) {
@@ -424,8 +671,18 @@ function recomputeFindCounts(q: SearchQuery) {
     return;
   }
   findInvalidRegex.value = false;
-  const cursor = q.getCursor(view.state.doc);
   const sel = view.state.selection.main;
+
+  if (!findRegexp.value) {
+    const fast = countFastLiteral(sel.from, sel.to);
+    if (fast !== null) {
+      findMatchCount.value = fast.total;
+      findCurrentIdx.value = fast.total === 0 ? 0 : fast.current || 1;
+      return;
+    }
+  }
+
+  const cursor = q.getCursor(view.state.doc);
   let total = 0;
   let current = 0;
   let nextItem = cursor.next();
@@ -444,6 +701,27 @@ function recomputeFindCounts(q: SearchQuery) {
   findCurrentIdx.value = total === 0 ? 0 : current || 1;
 }
 
+function scheduleRecomputeFindCounts(q: SearchQuery) {
+  if (!view || !findBarOpen.value || !findQuery.value) {
+    findMatchCount.value = 0;
+    findCurrentIdx.value = 0;
+    return;
+  }
+  if (view.state.doc.length < LARGE_SEARCH_DEBOUNCE_THRESHOLD) {
+    recomputeFindCounts(q);
+    return;
+  }
+  if (findCountTimer !== null) {
+    clearTimeout(findCountTimer);
+  }
+  const jobSeq = ++findCountJobSeq;
+  findCountTimer = setTimeout(() => {
+    findCountTimer = null;
+    if (jobSeq !== findCountJobSeq || !view || !findBarOpen.value) return;
+    recomputeFindCounts(q);
+  }, 0);
+}
+
 function syncSearchToEditor(jumpToNearest = false) {
   if (!view) return;
   const q = buildCurrentSearchQuery();
@@ -454,22 +732,33 @@ function syncSearchToEditor(jumpToNearest = false) {
     return;
   }
   findInvalidRegex.value = false;
-  view.dispatch({ effects: setSearchQuery.of(q) });
+  applySearchQueryIfChanged(q);
   if (jumpToNearest && findQuery.value) {
     const sel = view.state.selection.main;
-    const cursor = q.getCursor(view.state.doc, sel.from);
-    let hit = cursor.next();
-    if (hit.done) {
-      hit = q.getCursor(view.state.doc, 0).next();
+    let hitPos: { from: number; to: number } | null = null;
+    if (!findRegexp.value) {
+      hitPos = findNextFastLiteral(sel.from, true);
     }
-    if (!hit.done) {
-      view.dispatch({
-        selection: { anchor: hit.value.from, head: hit.value.to },
-        effects: EditorView.scrollIntoView(hit.value.from, { y: "center" }),
-      });
+    if (!hitPos && findRegexp.value) {
+      const cursor = q.getCursor(view.state.doc, sel.from);
+      let hit = cursor.next();
+      if (hit.done) {
+        hit = q.getCursor(view.state.doc, 0).next();
+      }
+      if (!hit.done) {
+        hitPos = { from: hit.value.from, to: hit.value.to };
+      }
+    }
+    if (hitPos) {
+      suppressSelectionFindCount = true;
+      try {
+        jumpToRange(view, hitPos.from, hitPos.to, "center");
+      } finally {
+        suppressSelectionFindCount = false;
+      }
     }
   }
-  recomputeFindCounts(q);
+  scheduleRecomputeFindCounts(q);
 }
 
 // Custom editor context menu (replaces WebView native menu)
@@ -594,6 +883,9 @@ function openFindBar(withReplace = false) {
 
 function closeFindBar() {
   if (!findBarOpen.value) return;
+  cancelPendingSearchTimers();
+  clearSearchCaches();
+  lastAppliedQuerySig = "";
   findBarOpen.value = false;
   findMatchCount.value = 0;
   findCurrentIdx.value = 0;
@@ -606,44 +898,109 @@ function closeFindBar() {
 
 function handleFindNext() {
   if (!view || !findQuery.value) return;
+  if (searchSyncTimer !== null) {
+    clearTimeout(searchSyncTimer);
+    searchSyncTimer = null;
+  }
   const q = buildCurrentSearchQuery();
   if (!q.valid) return;
-  view.dispatch({ effects: setSearchQuery.of(q) });
-  findNext(view);
-  recomputeFindCounts(q);
+  applySearchQueryIfChanged(q);
+  suppressSelectionFindCount = true;
+  try {
+    if (!findRegexp.value) {
+      const sel = view.state.selection.main;
+      const hit = findNextFastLiteral(sel.to, true);
+      if (hit) {
+        jumpToRange(view, hit.from, hit.to, "center");
+      }
+    } else {
+      findNext(view);
+      if (view.state.doc.length >= LARGE_SEARCH_DEBOUNCE_THRESHOLD) {
+        const cur = view.state.selection.main;
+        jumpToRange(view, cur.from, cur.to, "center");
+      }
+    }
+  } finally {
+    suppressSelectionFindCount = false;
+  }
+  scheduleRecomputeFindCounts(q);
 }
 
 function handleFindPrev() {
   if (!view || !findQuery.value) return;
+  if (searchSyncTimer !== null) {
+    clearTimeout(searchSyncTimer);
+    searchSyncTimer = null;
+  }
   const q = buildCurrentSearchQuery();
   if (!q.valid) return;
-  view.dispatch({ effects: setSearchQuery.of(q) });
-  findPrevious(view);
-  recomputeFindCounts(q);
+  applySearchQueryIfChanged(q);
+  suppressSelectionFindCount = true;
+  try {
+    if (!findRegexp.value) {
+      const sel = view.state.selection.main;
+      const hit = findPrevFastLiteral(sel.from + findQuery.value.length - 1, true);
+      if (hit) {
+        jumpToRange(view, hit.from, hit.to, "center");
+      }
+    } else {
+      findPrevious(view);
+      if (view.state.doc.length >= LARGE_SEARCH_DEBOUNCE_THRESHOLD) {
+        const cur = view.state.selection.main;
+        jumpToRange(view, cur.from, cur.to, "center");
+      }
+    }
+  } finally {
+    suppressSelectionFindCount = false;
+  }
+  scheduleRecomputeFindCounts(q);
 }
 
 function handleReplaceOne() {
   if (!view || props.tab.readOnly || !findQuery.value) return;
   const q = buildCurrentSearchQuery();
   if (!q.valid) return;
-  view.dispatch({ effects: setSearchQuery.of(q) });
-  replaceNext(view);
-  recomputeFindCounts(q);
+  applySearchQueryIfChanged(q);
+  suppressSelectionFindCount = true;
+  try {
+    replaceNext(view);
+  } finally {
+    suppressSelectionFindCount = false;
+  }
+  scheduleRecomputeFindCounts(q);
 }
 
 function handleReplaceAll() {
   if (!view || props.tab.readOnly || !findQuery.value) return;
   const q = buildCurrentSearchQuery();
   if (!q.valid) return;
-  view.dispatch({ effects: setSearchQuery.of(q) });
-  replaceAll(view);
-  recomputeFindCounts(q);
+  applySearchQueryIfChanged(q);
+  suppressSelectionFindCount = true;
+  try {
+    replaceAll(view);
+  } finally {
+    suppressSelectionFindCount = false;
+  }
+  scheduleRecomputeFindCounts(q);
 }
 
 watch(
   [findQuery, findCaseSensitive, findWholeWord, findRegexp],
   () => {
-    if (findBarOpen.value) syncSearchToEditor(true);
+    if (!findBarOpen.value) return;
+    if (searchSyncTimer !== null) {
+      clearTimeout(searchSyncTimer);
+      searchSyncTimer = null;
+    }
+    const isLargeDoc = (view?.state.doc.length ?? 0) >= LARGE_SEARCH_DEBOUNCE_THRESHOLD;
+    if (isLargeDoc) {
+      searchSyncTimer = setTimeout(() => {
+        searchSyncTimer = null;
+        if (findBarOpen.value) syncSearchToEditor(true);
+      }, LARGE_SEARCH_DEBOUNCE_MS);
+    } else {
+      syncSearchToEditor(true);
+    }
   }
 );
 watch(findReplaceText, () => {
@@ -1011,6 +1368,7 @@ function mountEditor() {
     extensions: [
       lineNumbersComp.of(settings.state.showLineNumbers ? lineNumbers() : []),
       wordWrapComp.of(settings.state.wordWrap ? EditorView.lineWrapping : []),
+      tabSizeComp.of(buildTabSizeExt(getTabSize())),
       ...(props.tab.readOnly ? [EditorState.readOnly.of(true)] : []),
       history(),
       EditorState.allowMultipleSelections.of(true),
@@ -1065,7 +1423,8 @@ function mountEditor() {
         },
         ...columnEditingKeymap,
         ...(isMarkdown ? markdownFormatKeymap : []),
-        indentWithTab,
+        { key: "Tab", run: handleSmartTab },
+        { key: "Shift-Tab", run: indentLess },
         ...defaultKeymap,
         ...historyKeymap,
       ]),
@@ -1086,6 +1445,10 @@ function mountEditor() {
         if (pasteAs.visible && !isApplyingPasteAs && (update.docChanged || update.selectionSet)) {
           dismissPasteAs();
         }
+        if (update.docChanged) {
+          docMatchesTabContent = false;
+          clearSearchCaches();
+        }
         if (update.docChanged && !suppressDocChange) {
           const text = update.state.doc.toString();
           tabsStore.updateTabContent(props.tab.id, text);
@@ -1104,8 +1467,12 @@ function mountEditor() {
             }
           }
         }
-        if (findBarOpen.value && (update.docChanged || update.selectionSet)) {
-          recomputeFindCounts(buildCurrentSearchQuery());
+        if (findBarOpen.value && !suppressSelectionFindCount && (update.docChanged || update.selectionSet)) {
+          if (update.docChanged) {
+            scheduleRecomputeFindCounts(buildCurrentSearchQuery());
+          } else if (update.state.doc.length < LARGE_SEARCH_DEBOUNCE_THRESHOLD) {
+            recomputeFindCounts(buildCurrentSearchQuery());
+          }
         }
         if (update.docChanged || update.selectionSet) emitMetrics(update.state, update.docChanged);
       }),
@@ -1133,27 +1500,70 @@ function mountEditor() {
     void loadCodeLanguageForFilename(props.tab.name).then((support) => {
       if (support && view === targetView) {
         targetView.dispatch({ effects: langComp.reconfigure(support) });
+        requestAnimationFrame(() => {
+          if (view === targetView) targetView.requestMeasure();
+        });
       }
     });
   }
 }
 
+function captureTopVisibleLine(targetView: EditorView): number | undefined {
+  try {
+    const dom = targetView.scrollDOM;
+    if (!dom.isConnected || dom.clientHeight <= 0) return undefined;
+    const block = targetView.lineBlockAtHeight(dom.scrollTop);
+    return targetView.state.doc.lineAt(block.from).number;
+  } catch {
+    return undefined;
+  }
+}
+
 function restoreSavedScrollPosition() {
   if (!view) return;
+  const targetView = view;
+  const savedLine = props.tab.scrollTopLine;
   const savedTop = lastKnownScrollTop > 0 ? lastKnownScrollTop : (props.tab.scrollTop ?? 0);
+
+  // For large/huge files (e.g. 50MB YAML), scroll by line number via CM6's own scrollIntoView
+  // so CodeMirror always builds & paints the viewport at the target line immediately.
+  if (props.tab.isLarge && savedLine && savedLine > 1) {
+    const clampedLine = Math.max(1, Math.min(savedLine, targetView.state.doc.lines));
+    const lineInfo = targetView.state.doc.line(clampedLine);
+    restoringScroll = true;
+    targetView.dispatch({
+      effects: EditorView.scrollIntoView(lineInfo.from, { y: "start" }),
+    });
+    targetView.requestMeasure();
+    requestAnimationFrame(() => {
+      if (view !== targetView) {
+        restoringScroll = false;
+        return;
+      }
+      targetView.requestMeasure();
+      targetView.scrollDOM.dispatchEvent(new Event("scroll"));
+      restoringScroll = false;
+      updateScrollMetrics();
+    });
+    return;
+  }
+
   if (savedTop > 0) {
-    const targetView = view;
     restoringScroll = true;
     targetView.scrollDOM.scrollTop = savedTop;
+    targetView.requestMeasure();
     requestAnimationFrame(() => {
       if (view !== targetView) {
         restoringScroll = false;
         return;
       }
       targetView.scrollDOM.scrollTop = savedTop;
+      targetView.requestMeasure();
+      targetView.scrollDOM.dispatchEvent(new Event("scroll"));
       requestAnimationFrame(() => {
         if (view === targetView) {
           targetView.scrollDOM.scrollTop = savedTop;
+          targetView.requestMeasure();
           lastKnownScrollTop = savedTop;
           props.tab.scrollTop = savedTop;
           restoringScroll = false;
@@ -1164,7 +1574,13 @@ function restoreSavedScrollPosition() {
       });
     });
   } else {
-    updateScrollMetrics();
+    targetView.requestMeasure();
+    requestAnimationFrame(() => {
+      if (view === targetView) {
+        targetView.requestMeasure();
+        updateScrollMetrics();
+      }
+    });
   }
 }
 
@@ -1230,11 +1646,17 @@ function scheduleOutlineUpdate(text: string) {
 
 onBeforeUnmount(() => {
   cancelPendingOutlineUpdate();
+  cancelPendingSearchTimers();
+  clearSearchCaches();
   dismissPasteAs();
   if (view) {
     const dom = view.scrollDOM;
     if (!restoringScroll && dom.isConnected && dom.clientHeight > 0) {
       props.tab.scrollTop = dom.scrollTop;
+      const topLine = captureTopVisibleLine(view);
+      if (topLine !== undefined) {
+        props.tab.scrollTopLine = topLine;
+      }
     } else if (lastKnownScrollTop > 0) {
       props.tab.scrollTop = lastKnownScrollTop;
     }
@@ -1249,11 +1671,16 @@ onBeforeUnmount(() => {
 watch(() => props.tab.content, (newVal) => {
   if (!view) return;
   const cur = view.state.doc.toString();
-  if (cur === newVal) return;
+  if (cur === newVal) {
+    docMatchesTabContent = true;
+    return;
+  }
   suppressDocChange = true;
   const cursor = Math.min(view.state.selection.main.head, newVal.length);
   view.dispatch({ changes: { from: 0, to: cur.length, insert: newVal }, selection: { anchor: cursor } });
   suppressDocChange = false;
+  docMatchesTabContent = true;
+  clearSearchCaches();
   cancelPendingOutlineUpdate();
   const allowOutline = props.tab.kind === "markdown" && !/\.txt$/i.test(props.tab.name);
   const nextOutline = allowOutline ? extractOutline(newVal) : [];
@@ -1281,6 +1708,9 @@ watch(() => settings.state.showLineNumbers, (show) => {
 watch(() => settings.state.wordWrap, (wrap) => {
   view?.dispatch({ effects: wordWrapComp.reconfigure(wrap ? EditorView.lineWrapping : []) });
 });
+watch(() => settings.state.tabSize, (size) => {
+  view?.dispatch({ effects: tabSizeComp.reconfigure(buildTabSizeExt(size === 4 ? 4 : 2)) });
+});
 watch(
   () => [
     settings.state.editorPageLayout,
@@ -1306,7 +1736,12 @@ watch(() => props.tab.jumpNonce, () => {
 <template>
   <div class="editor-wrapper" :data-edit-mode="tab.editMode">
     <div v-if="tab.isLarge && tab.editMode === 'source'" class="large-file-banner">
-      当前文件较大（{{ (tab.sizeBytes / 1024 / 1024).toFixed(1) }} MB），已默认以高性能源码模式打开，可点击右上角按钮手动切换预览。
+      <template v-if="tab.kind === 'markdown' || tab.kind === 'html'">
+        当前文件较大（{{ (tab.sizeBytes / 1024 / 1024).toFixed(1) }} MB），已默认以高性能源码模式打开，可点击右上角按钮手动切换预览。
+      </template>
+      <template v-else>
+        当前文件较大（{{ (tab.sizeBytes / 1024 / 1024).toFixed(1) }} MB），已自动关闭语法高亮、小地图与全量匹配高亮以保证流畅编辑。
+      </template>
     </div>
     <div v-if="tab.kind === 'markdown' && stickyHeadings.length > 0" class="sticky-headings-bar">
       <div class="sticky-headings-inner">

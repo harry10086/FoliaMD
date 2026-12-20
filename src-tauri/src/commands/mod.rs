@@ -3,7 +3,7 @@ use crate::error::{ConflictPayload, FoliaError};
 use crate::fs::encoding::LineEnding;
 use crate::fs::{
     self, canonicalize_clean, compute_disk_hash, compute_relative_posix, normalize_lexical,
-    path_to_string, AttachmentItem, FileDocument, FileNode, SaveFileResult,
+    path_to_string, AttachmentItem, FileNode, SaveFileResult,
 };
 use crate::history::{self, HistoryEntryMeta, HistoryStats};
 use crate::search::{SearchManager, SearchRequest, SearchResponse};
@@ -140,8 +140,9 @@ pub async fn scan_workspace(
 }
 
 #[tauri::command]
-pub async fn read_file(path: String) -> Result<FileDocument, FoliaError> {
-    run_blocking_io(move || fs::read_document(Path::new(&path))).await
+pub async fn read_file(path: String) -> Result<tauri::ipc::Response, FoliaError> {
+    let frame = run_blocking_io(move || fs::read_document_ipc_frame(Path::new(&path))).await?;
+    Ok(tauri::ipc::Response::new(frame))
 }
 
 #[allow(clippy::too_many_arguments)]

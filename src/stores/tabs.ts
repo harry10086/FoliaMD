@@ -59,6 +59,7 @@ export interface OpenTab {
   jumpToLine: number | null;
   jumpNonce: number;
   scrollTop?: number;
+  scrollTopLine?: number;
   cursorPos?: number;
   remoteImageFailures?: FailedRemoteImage[];
 }

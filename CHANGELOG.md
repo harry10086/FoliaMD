@@ -1,5 +1,22 @@
 # 更新日志 (Changelog)
 
+## v0.2.9
+
+### ✨ 新增功能
+- **实时预览支持原生 HTML `<table>` 表格渲染**：支持单行与多行原生 HTML 表格（含 `<tbody>`、`rowspan`、`colspan`、`<p>`、`<sub>`、`<sup>` 及表格内本地图片/链接），经 `DOMPurify` 安全消毒后以统一卡片样式呈现，支持拖拽划选文字及单击切回源码编辑。
+- **新增「Tab 缩进宽度」设置并优化 `Tab` 键行为**：在「设置 → 编辑器」中可选择 `2 空格` / `4 空格`（默认 `2 空格`，同步 `tabSize` 与 `indentUnit`）；无选区时按 `Tab` 在**当前光标处**插入对应空格数，有选区时缩进选中行，`Shift+Tab` 反向减少缩进。
+
+### ⚡ 大文件性能与体验优化
+- **打开 50MB 级大文件提速约 2.5 倍（~5s → ~2s）**：`read_file` 切换为 Tauri 2 原生二进制 IPC 帧 + 前端 `TextDecoder` 解码，彻底绕过 `serde_json` 大文本转义与主线程 `JSON.parse`；Rust 解码层改为 `String::from_utf8` 零拷贝接管缓冲并原地去除 `\r\n` 中的 `\r`。
+- **大文件查找与「下一个/上一个」大幅提速**：非正则查找切换为原生 `indexOf` / `lastIndexOf` 极速检索（未修改时零拷贝复用原文、纯中文等无大小写查询免分配小写副本），`≥ 1 MB` 文件启用 `220 ms` 防抖与异步匹配计数，并新增中文输入法 `composition` 保护及消除重复计数与冗余 `setSearchQuery`。
+- **优化非 Markdown/HTML 大文件顶部提示文案**：对 YAML、JSON、日志等无预览按钮的文件改为提示「已自动关闭语法高亮、小地图与全量匹配高亮以保证流畅编辑」。
+
+### 🐛 问题修复
+- **修复大文件（如 50MB YAML）查找跳转与切回标签页时出现白板的问题**：新增 `scrollTopLine` 按行号恢复大文件视口，并在 `jumpToRange()` 中对 `≥ 1 MB` 文件在后续帧校准 `coordsAtPos` 与 `BigScaler` 视口并触发 WebView2 强制重绘，无需再手动滚动鼠标滚轮刷出文字。
+- **修复内嵌终端底部出现黑色横条的问题**：覆盖 `@xterm/xterm` 6.0.0 中 `.xterm-viewport` 的默认纯黑底色与旧版滚动规则，统一 `.xterm` 与 `.xterm-scrollable-element` 背景为 `var(--bg-surface)`，明暗主题下均正常显示。
+
+---
+
 ## v0.2.8
 
 ### ✨ 新增功能

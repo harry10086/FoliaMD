@@ -23,6 +23,7 @@ export interface AppSettings extends ThemeSettings {
   showMinimap: boolean;
   showAttachmentsBar: boolean;
   wordWrap: boolean;
+  tabSize: 2 | 4;
   autoSaveEnabled: boolean;
   autoSaveDelayMs: number;
   historyEnabled: boolean;
@@ -82,6 +83,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showMinimap: true,
   showAttachmentsBar: false,
   wordWrap: true,
+  tabSize: 2,
   autoSaveEnabled: true,
   autoSaveDelayMs: 1500,
   historyEnabled: true,
@@ -151,6 +153,7 @@ export const useSettingsStore = defineStore("settings", () => {
     Object.assign(state, {
       ...DEFAULT_SETTINGS,
       ...sanitized,
+      tabSize: partial.tabSize === 4 ? 4 : 2,
       customColors: { ...(partial.customColors ?? {}) },
       folderTemplates: { ...(partial.folderTemplates ?? {}) },
       customThemes: Array.isArray(partial.customThemes)
