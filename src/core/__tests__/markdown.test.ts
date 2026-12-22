@@ -17,7 +17,8 @@ import {
   renderSimpleInlineHtml,
   formatMissingImageLabel,
 } from "@/core/markdown/livePreview";
-import { buildWordDocument } from "@/core/export/exporter";
+import { buildDocxArrayBuffer } from "@/core/export/docxExport";
+import { getUserGuideMarkdown } from "@/core/docs/userGuideMarkdown";
 import { getPreviewMarkdownIt } from "@/core/markdown/markdownItInstance";
 import { sanitizeMarkdownHtml } from "@/core/markdown/sanitize";
 import { applyTableEditAction, computeTableCellSpans, parseMarkdownTable } from "@/core/markdown/tableUtils";
@@ -567,7 +568,7 @@ colors:
     expect(tabsStore.resolveTargetPaneForDocument().id).toBe(rightPane.id);
   });
 
-  it("parses GFM table alignments, escaped pipes, <details> blocks, and exports Word-compatible HTML", async () => {
+  it("parses GFM table alignments, escaped pipes, <details> blocks, and exports native OOXML .docx", async () => {
     expect(parseTableAlignments("| :--- | :---: | ---: |")).toEqual(["left", "center", "right"]);
     expect(splitTableRowCells("| 转义竖线 \\| 测试 | *斜体内容* | 99,999 |")).toEqual([
       "转义竖线 | 测试",
@@ -587,14 +588,155 @@ colors:
     expect(parsedDetails.summary).toBe("点击展开/折叠详细内容");
     expect(parsedDetails.bodyMarkdown).toContain("### 标题");
 
-    const wordDoc = await buildWordDocument(
-      "测试文档",
-      "| 左 | 中 | 右 |\n| :--- | :---: | ---: |\n| A | B | 100 |",
-      null
-    );
-    expect(wordDoc).toContain("urn:schemas-microsoft-com:office:word");
-    expect(wordDoc).toContain('align="center"');
-    expect(wordDoc).toContain('align="right"');
+    const sampleMd = [
+      "# 测试文档 {#custom-sec}",
+      "",
+      "普通段落含 **加粗**、`代码`、[外链](https://example.com)、[跳锚点](#custom-sec)、[相对链接](./other.md) 与脚注[^1]。",
+      "",
+      "行内公式：$E = mc^2$ 与 $\\frac{a+b}{c}$。",
+      "",
+      "$$",
+      "\\sum_{i=1}^{n} i^2 = \\frac{n(n+1)(2n+1)}{6}",
+      "$$",
+      "",
+      "> [!TIP] 小贴士",
+      "> 这是提示内容",
+      "",
+      "> [!WARNING] 警告",
+      "> 这是警告内容",
+      "",
+      "> 这是一段引用文本。",
+      "> 可以跨越多行显示。",
+      ">> 这是嵌套引用的文本。",
+      ">> > 嵌套三层",
+      "",
+      "| 左 | 中 | 右 |",
+      "| :--- | :---: | ---: |",
+      "| A | B | 100 |",
+      "| ^ | < | 200 |",
+      "",
+      '<table><tbody><tr><td rowspan="2"><p>CO₂-CH₄-N₂</p></td><td><p>μ <sub>v</sub></p></td></tr><tr><td><p>0.84</p></td></tr></tbody></table>',
+      "",
+      "[^1]: 这是第一条脚注内容。",
+      "",
+      "紧接公式无空行：",
+      "$$",
+      "E = mc^2",
+      "$$",
+      "紧接后续文本。",
+      "",
+      "<details>",
+      "<summary>点击展开/折叠详细内容</summary>",
+      "",
+      "### 折叠区域内的标题",
+      "这里可以包含任何标准的 Markdown 内容，例如：",
+      "- 列表项 1",
+      "- 列表项 2",
+      "",
+      "```bash",
+      'echo "折叠块内的代码块"',
+      "```",
+      "</details>",
+    ].join("\n");
+
+    const buf = await buildDocxArrayBuffer("测试文档", sampleMd, null);
+    const bytes = new Uint8Array(buf);
+    // Genuine OOXML .docx is a ZIP archive starting with PK\x03\x04 (never fake HTML-as-.doc)
+    expect(bytes.length).toBeGreaterThan(1500);
+    expect(bytes[0]).toBe(0x50);
+    expect(bytes[1]).toBe(0x4b);
+    expect(bytes[2]).toBe(0x03);
+    expect(bytes[3]).toBe(0x04);
+
+    // Extract ZIP entries using Node built-in zlib to verify actual OOXML XML contents
+    const zlib = await import("zlib");
+    const entries = new Map<string, string>();
+    const dv = new DataView(buf);
+    let offset = 0;
+    while (offset + 30 <= bytes.length && dv.getUint32(offset, true) === 0x04034b50) {
+      const method = dv.getUint16(offset + 8, true);
+      const compSize = dv.getUint32(offset + 18, true);
+      const nameLen = dv.getUint16(offset + 26, true);
+      const extraLen = dv.getUint16(offset + 28, true);
+      const name = new TextDecoder("utf-8").decode(bytes.subarray(offset + 30, offset + 30 + nameLen));
+      const dataStart = offset + 30 + nameLen + extraLen;
+      const compData = bytes.subarray(dataStart, dataStart + compSize);
+      if (name.endsWith(".xml") || name.endsWith(".rels")) {
+        const raw = method === 8 ? zlib.inflateRawSync(compData) : compData;
+        entries.set(name, new TextDecoder("utf-8").decode(raw));
+      }
+      offset = dataStart + compSize;
+    }
+
+    const docXml = entries.get("word/document.xml") ?? "";
+    const fnXml = entries.get("word/footnotes.xml") ?? "";
+    const relsXml = entries.get("word/_rels/document.xml.rels") ?? "";
+
+    // 1) Alert icons & distinct colors
+    expect(docXml).toContain("💡");
+    expect(docXml).toContain("16A34A");
+    expect(docXml).toContain("F0FDF4");
+    expect(docXml).toContain("⚠");
+    expect(docXml).toContain("D97706");
+    expect(docXml).toContain("FFFBEB");
+
+    // 2) Native editable OMML math equations
+    expect(docXml).toContain("<m:oMath>");
+    expect(docXml).toContain("<m:f>");
+    expect(docXml).toContain("<m:sSup>");
+
+    // 3) Native Word footnotes with automatic sequential numbering
+    expect(docXml).toContain("<w:footnoteReference");
+    expect(fnXml).toContain("这是第一条脚注内容");
+
+    // 4) Nested blockquotes rendered seamlessly (nested <w:tbl> inside blockquote cell)
+    expect(docXml).toContain("嵌套三层");
+    expect(docXml).toContain("DBEAFE");
+
+    // 5) In-page anchor bookmark + InternalHyperlink + relative file link
+    expect(docXml).toContain("<w:bookmarkStart");
+    expect(docXml).toMatch(/<w:hyperlink[^>]*w:anchor="folia_bm_\d+"/);
+    expect(docXml).not.toContain("{#custom-sec}");
+    expect(relsXml).toContain('Target="./other.md"');
+    expect(relsXml).toContain('Target="https://example.com"');
+
+    // 6) No leaked math placeholders anywhere (including tight $$ with no blank lines)
+    expect(docXml).not.toContain("FOLIAEQBLOCK");
+    expect(docXml).not.toContain("FOLIAEQINLINE");
+
+    // 7) <details> rendered as clean expanded card (raw <details>/<summary> tags stripped)
+    expect(docXml).toContain("点击展开/折叠详细内容");
+    expect(docXml).toContain("折叠区域内的标题");
+    expect(docXml).toContain("折叠块内的代码块");
+    expect(docXml).not.toContain("&lt;details");
+    expect(docXml).not.toContain("&lt;summary");
+
+    // 8) Verify built-in Chinese User Guide exports cleanly with zero leaked placeholders
+    const guideBuf = await buildDocxArrayBuffer("使用手册", getUserGuideMarkdown("zh-CN").content, null);
+    const guideBytes = new Uint8Array(guideBuf);
+    const guideDv = new DataView(guideBuf);
+    let gOff = 0;
+    let guideDocXml = "";
+    while (gOff + 30 <= guideBytes.length && guideDv.getUint32(gOff, true) === 0x04034b50) {
+      const method = guideDv.getUint16(gOff + 8, true);
+      const compSize = guideDv.getUint32(gOff + 18, true);
+      const nameLen = guideDv.getUint16(gOff + 26, true);
+      const extraLen = guideDv.getUint16(gOff + 28, true);
+      const name = new TextDecoder("utf-8").decode(guideBytes.subarray(gOff + 30, gOff + 30 + nameLen));
+      const dataStart = gOff + 30 + nameLen + extraLen;
+      const compData = guideBytes.subarray(dataStart, dataStart + compSize);
+      if (name === "word/document.xml") {
+        const raw = method === 8 ? zlib.inflateRawSync(compData) : compData;
+        guideDocXml = new TextDecoder("utf-8").decode(raw);
+      }
+      gOff = dataStart + compSize;
+    }
+    expect(guideDocXml).toContain("<m:oMath>");
+    expect(guideDocXml).not.toContain("FOLIAEQBLOCK");
+    expect(guideDocXml).not.toContain("FOLIAEQINLINE");
+    expect(guideDocXml).toContain("▾ Q1：");
+    expect(guideDocXml).toContain("▾ Q2：");
+    expect(guideDocXml).toContain("▾ 点击展开查看折叠块示例");
   });
 
   it("opens built-in virtual Markdown User Guide as a read-only tab without dirtying or duplicating", async () => {

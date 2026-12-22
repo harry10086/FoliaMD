@@ -868,6 +868,24 @@ pub fn show_main_window(app: AppHandle, state: State<'_, AppRuntimeState>) {
 }
 
 #[tauri::command]
+pub fn set_max_button_rect(
+    app: AppHandle,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    visible: bool,
+) -> Result<(), FoliaError> {
+    if let Some(win) = app.get_webview_window("main") {
+        let win_clone = win.clone();
+        let _ = app.run_on_main_thread(move || {
+            crate::snap_layout::sync_max_button_rect(&win_clone, x, y, w, h, visible);
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn quit_app(app: AppHandle, state: State<'_, AppRuntimeState>) {
     if let Some(window) = app.get_webview_window("main") {
         if window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false) {

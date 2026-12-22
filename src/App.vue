@@ -10,14 +10,15 @@ const SettingsModal = defineAsyncComponent(() => import("@/components/SettingsMo
 const QuickOpenModal = defineAsyncComponent(() => import("@/components/QuickOpenModal.vue"));
 const DiffModal = defineAsyncComponent(() => import("@/components/DiffModal.vue"));
 const HistoryModal = defineAsyncComponent(() => import("@/components/HistoryModal.vue"));
-import { ipc, isTauriRuntime, parseIpcError } from "@/core/ipc/client";
+import { ipc, isTauriRuntime, isWindowsPlatform, parseIpcError } from "@/core/ipc/client";
 import {
   getEffectiveShortcuts,
   matchesCombo,
   shouldBlockNativeBrowserShortcut,
 } from "@/core/shortcuts/keymap";
 import { MouseGestureController } from "@/core/gestures/mouseGestures";
-import { buildStandaloneHtmlDocument, buildWordDocument, printMarkdownToPdf } from "@/core/export/exporter";
+import { buildStandaloneHtmlDocument, printMarkdownToPdf } from "@/core/export/exporter";
+import { buildDocxBase64 } from "@/core/export/docxExport";
 import { checkGithubUpdate } from "@/core/update/updater";
 import { useSettingsStore, registerConfigPersistHook } from "@/stores/settings";
 import { useWorkspaceStore, isValidSortOrder, type SortOrder } from "@/stores/workspace";
@@ -25,7 +26,7 @@ import { useTabsStore, type SavedWorkspaceLayout } from "@/stores/tabs";
 import { useI18n } from "@/core/i18n";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { UnlistenFn } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 const { t } = useI18n();
 const isMacOs =
@@ -138,6 +139,68 @@ function toggleLightDark() {
   settings.state.appearance = isDarkAppearance.value ? "light" : "dark";
 }
 
+const isWinOs = isWindowsPlatform();
+const isWindowMaximized = ref(false);
+const maxBtnRef = ref<HTMLButtonElement | null>(null);
+const maxBtnOverlayState = ref<"normal" | "hover" | "active">("normal");
+let unlistenMaxBtnState: UnlistenFn | null = null;
+let maxBtnResizeObserver: ResizeObserver | null = null;
+
+function syncWinMaximizedState() {
+  if (!isTauriRuntime()) return;
+  void getCurrentWindow()
+    .isMaximized()
+    .then((m) => {
+      isWindowMaximized.value = m;
+    })
+    .catch(() => {});
+}
+
+function syncSnapMaxButtonRect() {
+  if (!isTauriRuntime() || !isWinOs) return;
+  const el = maxBtnRef.value;
+  const anyModalOpen =
+    settingsOpen.value ||
+    quickOpenVisible.value ||
+    tabsStore.diffState.open ||
+    Boolean(tabsStore.historyModalTabId) ||
+    Boolean(lightbox.value);
+  if (!el || anyModalOpen) {
+    void ipc.setMaxButtonRect(0, 0, 0, 0, false).catch(() => {});
+    return;
+  }
+  const rect = el.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  void ipc
+    .setMaxButtonRect(
+      rect.left * dpr,
+      rect.top * dpr,
+      rect.width * dpr,
+      rect.height * dpr,
+      rect.width > 0 && rect.height > 0
+    )
+    .catch(() => {});
+}
+
+function onWindowResizeForSnap() {
+  syncWinMaximizedState();
+  syncSnapMaxButtonRect();
+}
+
+watch(
+  () => [
+    settingsOpen.value,
+    quickOpenVisible.value,
+    tabsStore.diffState.open,
+    tabsStore.historyModalTabId,
+    Boolean(lightbox.value),
+    settings.state.uiScale,
+  ],
+  () => {
+    void nextTick(() => syncSnapMaxButtonRect());
+  }
+);
+
 function winMinimize() {
   if (!isTauriRuntime()) return;
   if (settings.state.minimizeToTray) {
@@ -148,7 +211,11 @@ function winMinimize() {
 }
 
 function winToggleMaximize() {
-  if (isTauriRuntime()) void getCurrentWindow().toggleMaximize();
+  if (isTauriRuntime()) {
+    void getCurrentWindow()
+      .toggleMaximize()
+      .finally(() => setTimeout(syncWinMaximizedState, 60));
+  }
 }
 
 function winClose() {
@@ -466,16 +533,16 @@ async function handleExportWord(tabId?: string) {
     tabsStore.showToast(t("app.needMarkdownDoc"));
     return;
   }
-  const defaultName = tab.name.replace(/\.[^.]+$/, "") + ".doc";
+  const defaultName = tab.name.replace(/\.[^.]+$/, "") + ".docx";
   const target = await ipc.pickSaveWordDialog(defaultName);
   if (!target) return;
   try {
-    const docHtml = await buildWordDocument(
+    const base64Data = await buildDocxBase64(
       tab.name.replace(/\.[^.]+$/, ""),
       tab.content,
       tab.path
     );
-    await ipc.exportHtmlFile(target, docHtml);
+    await ipc.saveBinaryFile(target, base64Data);
     tabsStore.showToast(t("app.exportedWord", { path: target }));
   } catch (err) {
     tabsStore.showToast(t("app.exportWordFailed", { msg: parseIpcError(err).message }), 3500);
@@ -656,10 +723,48 @@ function stopSidebarResize() {
   window.removeEventListener("mouseup", stopSidebarResize);
 }
 
+function handleGlobalContextMenu(e: MouseEvent) {
+  if (e.defaultPrevented) return;
+  const target = e.target as HTMLElement | null;
+  if (!target) {
+    e.preventDefault();
+    return;
+  }
+  // Keep native copy/cut/paste menu only inside editable text fields
+  const isTextInput =
+    target.tagName === "TEXTAREA" ||
+    target.isContentEditable ||
+    (target.tagName === "INPUT" &&
+      /^(text|search|url|email|number|password|tel)$/i.test(
+        (target as HTMLInputElement).type || "text"
+      ));
+  if (!isTextInput) {
+    e.preventDefault();
+  }
+}
+
 onMounted(async () => {
   registerConfigPersistHook(() => void persistFullConfig());
   window.addEventListener("keydown", handleGlobalKeydown);
+  window.addEventListener("contextmenu", handleGlobalContextMenu);
   window.addEventListener("focus", handleWindowFocusCheck);
+  window.addEventListener("resize", onWindowResizeForSnap);
+  if (isTauriRuntime() && isWinOs) {
+    syncWinMaximizedState();
+    unlistenMaxBtnState = await listen<"normal" | "hover" | "active">(
+      "folia://max-btn-state",
+      (ev) => {
+        maxBtnOverlayState.value = ev.payload ?? "normal";
+      }
+    );
+    void nextTick(() => {
+      syncSnapMaxButtonRect();
+      if (maxBtnRef.value && typeof ResizeObserver !== "undefined") {
+        maxBtnResizeObserver = new ResizeObserver(() => syncSnapMaxButtonRect());
+        maxBtnResizeObserver.observe(maxBtnRef.value);
+      }
+    });
+  }
   window.addEventListener("beforeunload", () => void persistFullConfig());
 
   gestureCtrl = new MouseGestureController({
@@ -835,7 +940,13 @@ function handleWindowFocusCheck() {
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", handleGlobalKeydown);
+  window.removeEventListener("contextmenu", handleGlobalContextMenu);
   window.removeEventListener("focus", handleWindowFocusCheck);
+  window.removeEventListener("resize", onWindowResizeForSnap);
+  maxBtnResizeObserver?.disconnect();
+  maxBtnResizeObserver = null;
+  unlistenMaxBtnState?.();
+  unlistenMaxBtnState = null;
   if (focusHealthTimer) clearTimeout(focusHealthTimer);
   gestureCtrl?.unmount();
   unlistenExternal?.();
@@ -967,17 +1078,26 @@ onBeforeUnmount(() => {
               <button
                 class="gwc-win-btn"
                 @click="winMinimize"
-                :data-tip="settings.state.minimizeToTray ? t('editor.winMinTrayTip') : t('editor.winMinTip')"
+                :data-tip="t('editor.winMinTip')"
               >
                 <Minus :size="14" />
               </button>
-              <button class="gwc-win-btn" @click="winToggleMaximize" :data-tip="t('editor.winMaxTip')">
+              <button
+                ref="maxBtnRef"
+                class="gwc-win-btn gwc-win-max"
+                :class="{
+                  'is-overlay-hover': maxBtnOverlayState === 'hover',
+                  'is-overlay-active': maxBtnOverlayState === 'active',
+                }"
+                @click="winToggleMaximize"
+                :data-tip="isWindowMaximized ? t('editor.winRestoreTip') : t('editor.winMaxTip')"
+              >
                 <Square :size="12" />
               </button>
               <button
                 class="gwc-win-btn gwc-win-close"
                 @click="winClose"
-                :data-tip="settings.state.closeToTray ? t('editor.winMinTrayTip') : t('editor.winCloseTip')"
+                :data-tip="t('editor.winCloseTip')"
               >
                 <X :size="14" />
               </button>
@@ -1202,8 +1322,13 @@ onBeforeUnmount(() => {
   justify-content: center;
   cursor: pointer;
 }
-.gwc-win-btn:hover {
+.gwc-win-btn:hover,
+.gwc-win-btn.is-overlay-hover {
   background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.gwc-win-btn.is-overlay-active {
+  background: var(--bg-active);
   color: var(--text-primary);
 }
 .gwc-win-close:hover {

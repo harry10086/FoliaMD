@@ -9,12 +9,22 @@ export interface CustomThemeColors {
   bgBase?: string;
   bgSurface?: string;
   bgSidebar?: string;
+  bgElevated?: string;
+  bgHover?: string;
+  bgActive?: string;
+  border?: string;
   textPrimary?: string;
+  textSecondary?: string;
+  textMuted?: string;
   accent?: string;
   heading?: string;
   bold?: string;
   code?: string;
+  codeBg?: string;
   link?: string;
+  quoteBar?: string;
+  markBg?: string;
+  danger?: string;
 }
 
 export const CUSTOM_COLOR_FIELDS: Array<{
@@ -24,12 +34,22 @@ export const CUSTOM_COLOR_FIELDS: Array<{
   { key: "bgBase", label: "窗口背景" },
   { key: "bgSurface", label: "编辑区背景" },
   { key: "bgSidebar", label: "侧边栏背景" },
+  { key: "bgElevated", label: "浮层弹窗底色" },
+  { key: "bgHover", label: "悬停背景" },
+  { key: "bgActive", label: "选中背景" },
+  { key: "border", label: "边框分割线" },
   { key: "textPrimary", label: "正文文字" },
+  { key: "textSecondary", label: "次要文字" },
+  { key: "textMuted", label: "弱化提示文字" },
   { key: "accent", label: "主题强调色" },
   { key: "heading", label: "标题颜色" },
   { key: "bold", label: "加粗颜色" },
   { key: "code", label: "行内代码" },
+  { key: "codeBg", label: "代码块背景" },
   { key: "link", label: "链接颜色" },
+  { key: "quoteBar", label: "引用竖线" },
+  { key: "markBg", label: "高亮底色" },
+  { key: "danger", label: "危险/错误色" },
 ];
 
 export interface ThemeSettings {
@@ -104,15 +124,26 @@ export function resolveEffectiveTheme(settings: ThemeSettings): ThemePalette {
     bgBase: c.bgBase || base.bgBase,
     bgSurface: c.bgSurface || base.bgSurface,
     bgSidebar: c.bgSidebar || base.bgSidebar,
-    bgElevated: c.bgSurface
-      ? `color-mix(in srgb, ${c.bgSurface} 92%, ${c.bgBase || base.bgBase})`
-      : base.bgElevated,
+    bgElevated:
+      c.bgElevated ||
+      (c.bgSurface
+        ? `color-mix(in srgb, ${c.bgSurface} 92%, ${c.bgBase || base.bgBase})`
+        : base.bgElevated),
+    bgHover: c.bgHover || base.bgHover,
+    bgActive: c.bgActive || base.bgActive,
+    border: c.border || base.border,
     textPrimary: c.textPrimary || base.textPrimary,
+    textSecondary: c.textSecondary || base.textSecondary,
+    textMuted: c.textMuted || base.textMuted,
     accent: c.accent || base.accent,
     heading: c.heading || base.heading,
     bold: c.bold || base.bold,
     code: c.code || base.code,
+    codeBg: c.codeBg || base.codeBg,
     link: c.link || base.link,
+    quoteBar: c.quoteBar || base.quoteBar,
+    markBg: c.markBg || base.markBg,
+    danger: c.danger || base.danger,
   };
   if (c.accent) {
     merged.accentSoft = `color-mix(in srgb, ${c.accent} 16%, transparent)`;

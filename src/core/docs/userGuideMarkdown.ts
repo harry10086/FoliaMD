@@ -239,7 +239,7 @@ flowchart LR
 点击编辑器右上角的 **「导出」下拉菜单**，支持三种格式一键输出：
 - **导出为 HTML**：生成单个可离线分享的独立网页，自动将本地图片转为 Base64 内嵌，并完整保留主题色、表格对齐、Callout、公式与 Mermaid 图表。
 - **打印 / 导出为 PDF**：调用高精度打印排版样式（自动隐藏软件界面、优化分页与表格表头重复），可选择「另存为 PDF」或直接打印。
-- **导出为 Word（\`.doc\`）**：零外部依赖生成标准 Word 排版文档，支持 Microsoft Word、WPS Office 与 LibreOffice 直接打开编辑，自动内嵌本地图片并保留表格列对齐与 A4 页面边距。
+- **导出为 Word（\`.docx\`）**：按需懒加载生成原生 OOXML \`.docx\` 文档，支持 Microsoft Word、WPS Office、LibreOffice、GenOffice 与 Apple Pages 直接打开编辑，自动内嵌本地图片并保留表格合并、列对齐与 A4 页面边距。
 
 ---
 
@@ -527,7 +527,7 @@ flowchart LR
 點擊編輯器右上角的 **「匯出」下拉選單**，支援三種格式一鍵輸出：
 - **匯出為 HTML**：產生單一可離線分享的獨立網頁，自動將本地圖片轉為 Base64 內嵌，並完整保留主題色、表格對齊、Callout、公式與 Mermaid 圖表。
 - **列印 / 匯出為 PDF**：套用高精度列印排版樣式（自動隱藏軟體介面、最佳化分頁與表格表頭重複），可選擇「另存為 PDF」或直接列印。
-- **匯出為 Word（\`.doc\`）**：零外部相依產生標準 Word 排版文件，支援 Microsoft Word、WPS Office 與 LibreOffice 直接開啟編輯，自動內嵌本地圖片並保留表格欄對齊與 A4 頁面邊距。
+- **匯出為 Word（\`.docx\`）**：按需懶載入產生原生 OOXML \`.docx\` 文件，支援 Microsoft Word、WPS Office、LibreOffice、GenOffice 與 Apple Pages 直接開啟編輯，自動內嵌本地圖片並保留表格合併、欄對齊與 A4 頁面邊距。
 
 ---
 
@@ -813,7 +813,7 @@ flowchart LR
 Open the top-right **Export** dropdown menu to export in three formats:
 - **Export as HTML**: Single self-contained HTML page with Base64-embedded local images, theme colors, aligned tables, Callouts, math, and Mermaid diagrams.
 - **Print / Export as PDF**: High-precision print stylesheet (hides app chrome, preserves pagination and repeating table headers) for **Save as PDF** or direct printing.
-- **Export as Word (\`.doc\`)**: Zero-dependency Word-compatible document opening cleanly in Microsoft Word, WPS Office, and LibreOffice with embedded images, A4 margins, and column alignment.
+- **Export as Word (\`.docx\`)**: Lazy-loaded native OOXML \`.docx\` export opening cleanly in Microsoft Word, WPS Office, LibreOffice, GenOffice, and Apple Pages with embedded images, merged tables, A4 margins, and column alignment.
 
 ---
 
@@ -1094,7 +1094,7 @@ flowchart LR
 右上の **「書き出し」ドロップダウンメニュー** から 3 形式へ出力できます：
 - **HTML 書き出し**：ローカル画像を Base64 埋め込みした単一 HTML ファイルを生成。
 - **PDF 印刷 / 書き出し**：印刷専用レイアウトで PDF 保存または直接印刷。
-- **Word（\`.doc\`）書き出し**：外部ツール不要で Microsoft Word / WPS Office / LibreOffice 対応の Word 文書（画像埋め込み・表揃え保持）を生成。
+- **Word（\`.docx\`）書き出し**：必要時のみ読み込まれるネイティブ OOXML \`.docx\` 出力に対応し、Microsoft Word / WPS Office / LibreOffice / GenOffice / Apple Pages で画像埋め込み・表結合・列揃えを保ったまま開けます。
 
 ---
 

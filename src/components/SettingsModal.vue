@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import {
   X,
   Monitor,
@@ -9,6 +9,7 @@ import {
   Mountain,
   RotateCcw,
   Plus,
+  Pencil,
   Trash2,
   RefreshCw,
   ExternalLink,
@@ -387,7 +388,56 @@ function handleResetThemeColors() {
   flashYamlFeedback(t("settings.colorsRestored"));
 }
 
+const renamingThemeId = ref<string | null>(null);
+const renamingThemeName = ref("");
+const renameInputRef = ref<HTMLInputElement | HTMLInputElement[] | null>(null);
+
+function startRenameCustomTheme(id: string, currentName: string) {
+  renamingThemeId.value = id;
+  renamingThemeName.value = currentName;
+  void nextTick(() => {
+    const raw = renameInputRef.value;
+    const el = Array.isArray(raw) ? raw[0] : raw;
+    if (el) {
+      el.focus();
+      el.select();
+    }
+  });
+}
+
+function cancelRenameCustomTheme() {
+  renamingThemeId.value = null;
+  renamingThemeName.value = "";
+}
+
+function commitRenameCustomTheme(id: string) {
+  if (renamingThemeId.value !== id) return;
+  const nextName = renamingThemeName.value.trim();
+  renamingThemeId.value = null;
+  renamingThemeName.value = "";
+  if (!nextName) return;
+  settings.renameCustomTheme(id, nextName);
+  if (themeEditorMode.value === "yaml" && editingCustomThemeId.value === id) {
+    syncYamlFromEffective(false);
+  }
+  flashYamlFeedback(t("settings.themeRenamed", { name: nextName }));
+}
+
+function handleUpdateVisualCurrentTheme() {
+  const cur = effectivePalette.value;
+  if (!isCustomTheme(cur.id)) return;
+  const updated: ThemePalette = {
+    ...cur,
+    swatches: [cur.bold, cur.accent, cur.heading, cur.textPrimary, cur.bgSidebar],
+  };
+  settings.saveCustomTheme(updated);
+  editingCustomThemeId.value = updated.id;
+  yamlDraft.value = serializeThemeToYaml(updated);
+  flashYamlFeedback(t("settings.yamlMsgUpdated", { name: updated.name }));
+}
+
 function handleDeleteCustomTheme(id: string) {
+  if (renamingThemeId.value === id) cancelRenameCustomTheme();
   settings.deleteCustomTheme(id);
   if (editingCustomThemeId.value === id) {
     editingCustomThemeId.value = null;
@@ -692,19 +742,43 @@ onBeforeUnmount(() => {
               >
                 <div class="theme-card-top">
                   <div class="swatches"><span v-for="(c, idx) in tItem.swatches" :key="idx" class="swatch-dot" :style="{ background: c }" /></div>
-                  <button
-                    v-if="isCustomTheme(tItem.id)"
-                    type="button"
-                    class="theme-del-btn"
-                    :title="t('settings.deleteCustomThemeTip')"
-                    @click.stop="handleDeleteCustomTheme(tItem.id)"
-                  >
-                    <Trash2 :size="12" />
-                  </button>
+                  <div v-if="isCustomTheme(tItem.id)" class="theme-card-actions">
+                    <button
+                      type="button"
+                      class="theme-act-btn"
+                      :title="t('settings.renameCustomThemeTip')"
+                      @click.stop="startRenameCustomTheme(tItem.id, tItem.name)"
+                    >
+                      <Pencil :size="11" />
+                    </button>
+                    <button
+                      type="button"
+                      class="theme-del-btn"
+                      :title="t('settings.deleteCustomThemeTip')"
+                      @click.stop="handleDeleteCustomTheme(tItem.id)"
+                    >
+                      <Trash2 :size="12" />
+                    </button>
+                  </div>
                 </div>
                 <div class="theme-card-footer">
-                  <span class="theme-card-name">{{ tItem.name }}</span>
-                  <span v-if="isCustomTheme(tItem.id)" class="custom-tag">{{ t("common.custom") }}</span>
+                  <input
+                    v-if="renamingThemeId === tItem.id"
+                    ref="renameInputRef"
+                    v-model="renamingThemeName"
+                    type="text"
+                    class="theme-rename-input"
+                    @click.stop
+                    @keydown.enter.prevent="commitRenameCustomTheme(tItem.id)"
+                    @keydown.escape.prevent="cancelRenameCustomTheme"
+                    @blur="commitRenameCustomTheme(tItem.id)"
+                  />
+                  <span
+                    v-else
+                    class="theme-card-name"
+                    @dblclick.stop="isCustomTheme(tItem.id) && startRenameCustomTheme(tItem.id, tItem.name)"
+                  >{{ tItem.name }}</span>
+                  <span v-if="isCustomTheme(tItem.id) && renamingThemeId !== tItem.id" class="custom-tag">{{ t("common.custom") }}</span>
                 </div>
               </div>
 
@@ -771,6 +845,13 @@ onBeforeUnmount(() => {
                   <div class="yaml-footer-btns">
                     <button v-if="hasCustomColors" class="mini-action-btn" @click="settings.resetCustomColors()">
                       <RotateCcw :size="12" /> {{ t("settings.resetTweaks") }}
+                    </button>
+                    <button
+                      v-if="isCustomTheme(activeThemeId) && hasCustomColors"
+                      class="mini-action-btn"
+                      @click="handleUpdateVisualCurrentTheme"
+                    >
+                      <Save :size="12" /> {{ t("settings.updateCurrentTheme") }}
                     </button>
                     <button class="mini-action-btn accent" @click="handleSaveVisualAsNewTheme">
                       <Save :size="12" /> {{ t("settings.saveAsNewTheme") }}
@@ -1545,9 +1626,14 @@ onBeforeUnmount(() => {
 .theme-card-footer { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .theme-card-name { font-size: 12px; font-weight: 500; font-family: var(--font-editor); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .custom-tag { font-size: 10px; padding: 1px 5px; border-radius: var(--radius-pill); background: var(--accent-soft); color: var(--accent); flex-shrink: 0; }
+.theme-card-actions { display: inline-flex; align-items: center; gap: 2px; }
+.theme-act-btn,
 .theme-del-btn { width: 20px; height: 20px; border: none; border-radius: var(--radius-sm); background: transparent; color: inherit; opacity: 0.45; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.theme-card:hover .theme-act-btn,
 .theme-card:hover .theme-del-btn { opacity: 0.9; }
+.theme-act-btn:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); opacity: 1; }
 .theme-del-btn:hover { background: color-mix(in srgb, var(--danger) 18%, transparent); color: var(--danger); opacity: 1; }
+.theme-rename-input { width: 100%; min-width: 0; font-size: 12px; font-weight: 500; font-family: var(--font-editor); padding: 1px 5px; border-radius: 4px; border: 1px solid var(--accent); background: var(--bg-surface); color: var(--text-primary); outline: none; }
 .theme-add-card { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; border: 1.5px dashed var(--border-color); background: var(--bg-base); color: var(--text-muted); font-size: 12px; min-height: 60px; }
 .theme-add-card:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 

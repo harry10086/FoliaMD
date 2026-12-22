@@ -102,7 +102,7 @@
 - **可视化微调 & YAML 配色代码编辑**：支持新建、更新与删除自定义主题卡片，支持像 YAML 代码一样直接编辑与复制粘贴分享配色方案，并提供**「恢复默认颜色」**按钮一键还原当前主题初始配色。
 - **可自定义快捷键与鼠标手势**：所有全局快捷键与右键鼠标手势均可在设置中可视化录制与编辑。
 - **HTML / PDF / Word 导出**：
-  - 右上角统一「导出」菜单支持导出单文件 HTML（本地图片 Base64 内嵌）、打印/导出 PDF、零依赖导出 Word（`.doc`）。
+  - 右上角统一「导出」菜单支持导出单文件 HTML（本地图片 Base64 内嵌）、打印/导出 PDF、按需懒加载导出原生 Word（`.docx`）。
 - **检查更新与内置使用说明**：设置中心内置「检查更新」，支持启动自动检查或手动查询 GitHub Releases 新版本，并可一键在标签页打开完整的四语 Markdown 使用说明。
 
 ![主题设置](https://github.mianao.info/https://raw.githubusercontent.com/harry10086/picx-images-hosting/master/folia/主题设置.webp)

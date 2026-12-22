@@ -213,6 +213,16 @@ export const useSettingsStore = defineStore("settings", () => {
     applyTheme();
   }
 
+  function renameCustomTheme(id: string, newName: string) {
+    const clean = newName.trim();
+    if (!clean) return;
+    const idx = state.customThemes.findIndex((t) => t.id === id);
+    if (idx < 0) return;
+    const next = [...state.customThemes];
+    next[idx] = { ...next[idx], name: clean };
+    state.customThemes = next;
+  }
+
   function deleteCustomTheme(id: string) {
     state.customThemes = state.customThemes.filter((t) => t.id !== id);
     if (state.lightThemeId === id) state.lightThemeId = DEFAULT_SETTINGS.lightThemeId;
@@ -344,6 +354,7 @@ export const useSettingsStore = defineStore("settings", () => {
     setCustomColor,
     resetCustomColors,
     saveCustomTheme,
+    renameCustomTheme,
     deleteCustomTheme,
     setShortcut,
     resetShortcut,

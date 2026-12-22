@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+
+const tipRef = ref<HTMLDivElement | null>(null);
 
 const tip = reactive({
   visible: false,
@@ -49,6 +51,14 @@ function positionFor(el: HTMLElement) {
   tip.y = placement === "bottom" ? rect.bottom + 7 : rect.top - 7;
   tip.placement = placement;
   tip.visible = true;
+
+  // Refine horizontal clamping using the real rendered width so edge tooltips never wrap or clip
+  void nextTick(() => {
+    const dom = tipRef.value;
+    if (!dom || !tip.visible) return;
+    const realHalf = dom.getBoundingClientRect().width / 2;
+    tip.x = Math.max(realHalf + 8, Math.min(window.innerWidth - realHalf - 8, centerX));
+  });
 }
 
 function onPointerOver(e: MouseEvent) {
@@ -115,6 +125,7 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <div
       v-if="tip.visible"
+      ref="tipRef"
       class="folia-global-tooltip"
       :class="`is-${tip.placement}`"
       :style="{ left: `${tip.x}px`, top: `${tip.y}px` }"
@@ -137,6 +148,7 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.35;
   white-space: pre-line;
+  width: max-content;
   max-width: 280px;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
   border: 1px solid rgba(255, 255, 255, 0.08);

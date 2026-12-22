@@ -505,7 +505,7 @@ export const ipc = {
     const selected = await save({
       title: "导出为 Word 文档",
       defaultPath: defaultName,
-      filters: [{ name: "Word 文档", extensions: ["doc"] }],
+      filters: [{ name: "Word 文档", extensions: ["docx"] }],
     });
     return selected ?? null;
   },
@@ -588,6 +588,16 @@ export const ipc = {
 
   showMainWindow(): Promise<void> {
     return invoke<void>("show_main_window");
+  },
+
+  setMaxButtonRect(x: number, y: number, w: number, h: number, visible: boolean): Promise<void> {
+    return invoke<void>("set_max_button_rect", {
+      x: Math.round(x),
+      y: Math.round(y),
+      w: Math.round(w),
+      h: Math.round(h),
+      visible,
+    });
   },
 
   quitApp(): Promise<void> {

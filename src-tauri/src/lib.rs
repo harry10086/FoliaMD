@@ -5,6 +5,7 @@ pub mod fs;
 pub mod history;
 pub mod protocol;
 pub mod search;
+pub mod snap_layout;
 pub mod terminal;
 pub mod watcher;
 
@@ -23,22 +24,38 @@ use watcher::{SelfWriteGuard, WatcherService};
 static RESTORING_WINDOW: AtomicBool = AtomicBool::new(false);
 static INITIAL_WINDOW_SHOWN: AtomicBool = AtomicBool::new(false);
 
+/// Guard against a known Windows 11 + frameless (`decorations: false`) Tao quirk where
+/// restoring from tray/DPI switch/maximize leaves the window collapsed to a tiny top-left strip.
+fn repair_corrupted_window_size(window: &tauri::WebviewWindow) {
+    if window.is_minimized().unwrap_or(false) || window.is_maximized().unwrap_or(false) {
+        return;
+    }
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    if let Ok(phys) = window.inner_size() {
+        let log_w = phys.width as f64 / scale;
+        let log_h = phys.height as f64 / scale;
+        if log_w < 240.0 || log_h < 180.0 {
+            let _ = window.set_size(tauri::LogicalSize::new(1280.0, 820.0));
+            let _ = window.center();
+        }
+    }
+}
+
 pub fn show_main_window_ready(window: &tauri::WebviewWindow, should_maximize: bool) {
     if INITIAL_WINDOW_SHOWN.swap(true, Ordering::SeqCst) {
         return;
     }
     RESTORING_WINDOW.store(true, Ordering::SeqCst);
+    // Show first before maximizing on Windows 11 so `WINDOWPLACEMENT.rcNormalPosition`
+    // is never corrupted into a tiny top-left strip.
+    repair_corrupted_window_size(window);
+    let _ = window.show();
     if should_maximize {
-        // Calling maximize() while hidden transitions directly to maximized on Windows,
-        // avoiding the intermediate 1280x820 white frame flash.
         let _ = window.maximize();
-        let _ = window.show();
-    } else {
-        let _ = window.show();
     }
     let _ = window.set_focus();
     std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_millis(160));
+        std::thread::sleep(std::time::Duration::from_millis(200));
         RESTORING_WINDOW.store(false, Ordering::SeqCst);
     });
 }
@@ -235,6 +252,8 @@ fn restore_main_window(app: &tauri::AppHandle) {
         let _ = window.show();
         if should_maximize && !window.is_maximized().unwrap_or(false) {
             let _ = window.maximize();
+        } else {
+            repair_corrupted_window_size(&window);
         }
         force_focus_window(&window);
 
@@ -540,6 +559,9 @@ pub fn run() {
                             }
                         }
                     } else if window.is_visible().unwrap_or(false) {
+                        if let Some(wv) = window.app_handle().get_webview_window("main") {
+                            repair_corrupted_window_size(&wv);
+                        }
                         let is_max = window.is_maximized().unwrap_or(false);
                         let prev = window_was_maximized.swap(is_max, Ordering::SeqCst);
                         if prev != is_max {
@@ -591,6 +613,7 @@ pub fn run() {
             commands::set_tray_behavior,
             commands::hide_to_tray,
             commands::show_main_window,
+            commands::set_max_button_rect,
             commands::quit_app,
             commands::history_save_snapshot,
             commands::history_list,
