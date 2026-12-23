@@ -214,7 +214,9 @@ export async function printMarkdownToPdf(
     printHost.id = "folia-print-host";
     document.body.appendChild(printHost);
   }
-  printHost.innerHTML = `<article class="folia-print-article"><h1>${title.replace(/</g, "&lt;")}</h1>${fragment}</article>`;
+  // Wrap inside a borderless pagination frame so @page { margin: 0 } suppresses
+  // Chromium/WebView2's built-in headers & footers (title/URL) while preserving margins per page.
+  printHost.innerHTML = `<table class="folia-print-frame"><thead><tr><td><div class="folia-print-margin-top"></div></td></tr></thead><tbody><tr><td class="folia-print-body"><article class="folia-print-article"><h1>${title.replace(/</g, "&lt;")}</h1>${fragment}</article></td></tr></tbody><tfoot><tr><td><div class="folia-print-margin-bottom"></div></td></tr></tfoot></table>`;
 
   // Wait for all images inside the print host to finish decoding before triggering print dialog
   const imgs = Array.from(printHost.querySelectorAll("img"));
@@ -236,9 +238,19 @@ export async function printMarkdownToPdf(
 
   await new Promise((r) => setTimeout(r, 80));
 
+  const prevTitle = document.title;
+  const nextTitle = title.trim();
+  if (nextTitle) {
+    document.title = nextTitle;
+  }
+
   const hostToClean = printHost;
+  let cleaned = false;
   const cleanupPrintHost = () => {
+    if (cleaned) return;
+    cleaned = true;
     hostToClean.innerHTML = "";
+    document.title = prevTitle;
   };
   window.addEventListener("afterprint", cleanupPrintHost, { once: true });
   try {

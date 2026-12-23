@@ -15,7 +15,7 @@ use search::SearchManager;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, WindowEvent};
 use terminal::TerminalManager;
@@ -155,6 +155,22 @@ pub(crate) fn hide_window_to_tray(window: &tauri::WebviewWindow) {
     let _ = window.hide();
     #[cfg(target_os = "windows")]
     {
+        // Safety net: if tao's queued `set_window_flags` ever drops SW_HIDE after a
+        // native modal loop (save dialog / print preview), force-hide the HWND directly.
+        if let Ok(hwnd) = window.hwnd() {
+            let hwnd_ptr = hwnd.0 as *mut std::ffi::c_void;
+            const SW_HIDE: i32 = 0;
+            #[link(name = "user32")]
+            extern "system" {
+                fn IsWindowVisible(hwnd: *mut std::ffi::c_void) -> i32;
+                fn ShowWindow(hwnd: *mut std::ffi::c_void, n_cmd_show: i32) -> i32;
+            }
+            unsafe {
+                if IsWindowVisible(hwnd_ptr) != 0 {
+                    let _ = ShowWindow(hwnd_ptr, SW_HIDE);
+                }
+            }
+        }
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_millis(250));
             trim_app_and_webview_working_set();
@@ -491,8 +507,10 @@ pub fn run() {
             });
 
             let show_item = MenuItem::with_id(app, "tray_show", "显示 FoliaMD", true, None::<&str>)?;
+            let settings_item = MenuItem::with_id(app, "tray_settings", "设置", true, None::<&str>)?;
+            let separator = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "tray_quit", "退出 FoliaMD", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            let tray_menu = Menu::with_items(app, &[&show_item, &settings_item, &separator, &quit_item])?;
 
             let mut tray_builder = TrayIconBuilder::with_id("folia-tray")
                 .menu(&tray_menu)
@@ -500,6 +518,10 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "tray_show" => restore_main_window(app),
+                    "tray_settings" => {
+                        restore_main_window(app);
+                        let _ = app.emit("folia://open-settings", ());
+                    }
                     "tray_quit" => clean_quit(app),
                     _ => {}
                 })

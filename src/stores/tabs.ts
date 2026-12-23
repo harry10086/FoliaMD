@@ -138,6 +138,7 @@ export const useTabsStore = defineStore("tabs", () => {
   const recentFiles = ref<RecentFileEntry[]>([]);
   const recoveryDrafts = ref<RecoveryDraft[]>([]);
   const toastMessage = ref<string | null>(null);
+  const toastPlacement = ref<"bottom" | "center">("bottom");
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Ctrl+Click multi-selected tabs for 2-column / 3-column split merging
@@ -173,8 +174,13 @@ export const useTabsStore = defineStore("tabs", () => {
 
   const allOpenTabs = computed<OpenTab[]>(() => panes.value.flatMap((p) => p.tabs));
 
-  function showToast(msg: string, duration = 2600) {
+  function showToast(
+    msg: string,
+    duration = 2600,
+    placement: "bottom" | "center" = "bottom"
+  ) {
     toastMessage.value = msg;
+    toastPlacement.value = placement;
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toastMessage.value = null;
@@ -1640,6 +1646,7 @@ export const useTabsStore = defineStore("tabs", () => {
     recentFiles,
     recoveryDrafts,
     toastMessage,
+    toastPlacement,
     diffState,
     historyModalTabId,
     downloadingImagesTabIds,

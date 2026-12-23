@@ -1253,7 +1253,7 @@ select {
 
 @page {
   size: auto;
-  margin: 14mm 14mm 16mm;
+  margin: 0;
   background: #ffffff;
 }
 
@@ -1267,6 +1267,8 @@ select {
     width: auto !important;
     height: auto !important;
     min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
     overflow: visible !important;
     background: #ffffff !important;
     color: #111827 !important;
@@ -1286,6 +1288,36 @@ select {
     color: #111827 !important;
     padding: 0;
     margin: 0;
+  }
+  .folia-print-frame {
+    width: 100%;
+    border-collapse: collapse;
+    border: none;
+    margin: 0;
+    table-layout: fixed;
+    background: #ffffff;
+  }
+  .folia-print-frame > thead {
+    display: table-header-group;
+  }
+  .folia-print-frame > tfoot {
+    display: table-footer-group;
+  }
+  .folia-print-frame > thead > tr > td,
+  .folia-print-frame > tfoot > tr > td,
+  .folia-print-frame > tbody > tr > td {
+    border: none;
+    padding: 0;
+    background: #ffffff;
+  }
+  .folia-print-margin-top {
+    height: 14mm;
+  }
+  .folia-print-margin-bottom {
+    height: 16mm;
+  }
+  .folia-print-frame > tbody > tr > td.folia-print-body {
+    padding: 0 14mm;
   }
   .folia-print-article {
     max-width: 100%;

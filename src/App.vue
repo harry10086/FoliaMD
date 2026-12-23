@@ -203,11 +203,13 @@ watch(
 
 function winMinimize() {
   if (!isTauriRuntime()) return;
-  if (settings.state.minimizeToTray) {
-    void ipc.hideToTray();
-  } else {
-    void getCurrentWindow().minimize();
-  }
+  const action = settings.state.minimizeToTray
+    ? ipc.hideToTray()
+    : getCurrentWindow().minimize();
+  void action.catch((err) => {
+    console.error("[winMinimize] failed:", err);
+    tabsStore.showToast(String(err), 3000);
+  });
 }
 
 function winToggleMaximize() {
@@ -327,6 +329,7 @@ let resizingSidebar = false;
 let unlistenExternal: UnlistenFn | null = null;
 let unlistenTree: UnlistenFn | null = null;
 let unlistenOpenFiles: UnlistenFn | null = null;
+let unlistenOpenSettings: UnlistenFn | null = null;
 let unlistenDragDrop: UnlistenFn | null = null;
 let unlistenWinResize: UnlistenFn | null = null;
 let treeRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -485,9 +488,9 @@ async function handleExportMarkdown(tabId?: string) {
   if (!target) return;
   try {
     await ipc.exportHtmlFile(target, tab.content);
-    tabsStore.showToast(t("app.exportedHtml", { path: target }));
+    tabsStore.showToast(t("app.exportedHtml", { path: target }), 5200, "center");
   } catch (err) {
-    tabsStore.showToast(t("app.exportHtmlFailed", { msg: parseIpcError(err).message }), 3500);
+    tabsStore.showToast(t("app.exportHtmlFailed", { msg: parseIpcError(err).message }), 6000, "center");
   }
 }
 
@@ -508,9 +511,9 @@ async function handleExportHtml(tabId?: string) {
       true
     );
     await ipc.exportHtmlFile(target, html);
-    tabsStore.showToast(t("app.exportedHtml", { path: target }));
+    tabsStore.showToast(t("app.exportedHtml", { path: target }), 5200, "center");
   } catch (err) {
-    tabsStore.showToast(t("app.exportHtmlFailed", { msg: parseIpcError(err).message }), 3500);
+    tabsStore.showToast(t("app.exportHtmlFailed", { msg: parseIpcError(err).message }), 6000, "center");
   }
 }
 
@@ -523,7 +526,7 @@ async function handleExportPdf(tabId?: string) {
   try {
     await printMarkdownToPdf(tab.name.replace(/\.[^.]+$/, ""), tab.content, tab.path);
   } catch (err) {
-    tabsStore.showToast(t("app.exportPdfFailed", { msg: parseIpcError(err).message }));
+    tabsStore.showToast(t("app.exportPdfFailed", { msg: parseIpcError(err).message }), 6000, "center");
   }
 }
 
@@ -543,9 +546,9 @@ async function handleExportWord(tabId?: string) {
       tab.path
     );
     await ipc.saveBinaryFile(target, base64Data);
-    tabsStore.showToast(t("app.exportedWord", { path: target }));
+    tabsStore.showToast(t("app.exportedWord", { path: target }), 5200, "center");
   } catch (err) {
-    tabsStore.showToast(t("app.exportWordFailed", { msg: parseIpcError(err).message }), 3500);
+    tabsStore.showToast(t("app.exportWordFailed", { msg: parseIpcError(err).message }), 6000, "center");
   }
 }
 
@@ -843,6 +846,9 @@ onMounted(async () => {
     unlistenOpenFiles = await ipc.onOpenExternalFiles((paths) => {
       if (paths.length > 0) void tabsStore.openExternalPaths(paths);
     });
+    unlistenOpenSettings = await listen("folia://open-settings", () => {
+      settingsOpen.value = true;
+    });
     try {
       let lastDropSig = "";
       let lastDropAt = 0;
@@ -952,6 +958,8 @@ onBeforeUnmount(() => {
   unlistenExternal?.();
   unlistenTree?.();
   unlistenOpenFiles?.();
+  unlistenOpenSettings?.();
+  unlistenOpenSettings = null;
   unlistenDragDrop?.();
   unlistenWinResize?.();
   if (tabsStore.allOpenTabs.some((t) => t.kind === "terminal")) {
@@ -1104,6 +1112,15 @@ onBeforeUnmount(() => {
             </div>
           </template>
         </div>
+
+        <Transition name="toast-center">
+          <div
+            v-if="tabsStore.toastMessage && tabsStore.toastPlacement === 'center'"
+            class="toast-pill is-doc-center"
+          >
+            {{ tabsStore.toastMessage }}
+          </div>
+        </Transition>
       </main>
     </div>
 
@@ -1126,7 +1143,12 @@ onBeforeUnmount(() => {
       </div>
 
       <Transition name="toast">
-        <div v-if="tabsStore.toastMessage" class="toast-pill">{{ tabsStore.toastMessage }}</div>
+        <div
+          v-if="tabsStore.toastMessage && tabsStore.toastPlacement !== 'center'"
+          class="toast-pill"
+        >
+          {{ tabsStore.toastMessage }}
+        </div>
       </Transition>
 
       <!-- Floating Tab Drag Ghost (pure pointer drag, 100% immune to WebView2 DnD issues) -->
@@ -1440,6 +1462,20 @@ onBeforeUnmount(() => {
   z-index: 4100;
   pointer-events: none;
 }
+.toast-pill.is-doc-center {
+  position: absolute;
+  top: 50%;
+  bottom: auto;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  max-width: min(560px, 82%);
+  padding: 12px 22px;
+  border-radius: var(--radius-md);
+  text-align: center;
+  line-height: 1.5;
+  word-break: break-word;
+  font-size: 13.5px;
+}
 .toast-enter-active,
 .toast-leave-active {
   transition: opacity 0.18s ease, transform 0.18s ease;
@@ -1448,6 +1484,15 @@ onBeforeUnmount(() => {
 .toast-leave-to {
   opacity: 0;
   transform: translate(-50%, 8px);
+}
+.toast-center-enter-active,
+.toast-center-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.toast-center-enter-from,
+.toast-center-leave-to {
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.96);
 }
 .os-drop-overlay {
   position: fixed;
