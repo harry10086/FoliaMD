@@ -771,6 +771,17 @@ export const useTabsStore = defineStore("tabs", () => {
           .catch(() => {});
       }
 
+      if (tab.workspaceId && !tab.isExternal && !tab.isVirtual) {
+        const wsId = tab.workspaceId;
+        void import("./git").then(({ useGitStore }) => {
+          const gitStore = useGitStore();
+          if (gitStore.isGitRepo(wsId)) {
+            const ws = useWorkspaceStore().workspaces.find((w) => w.id === wsId);
+            if (ws) gitStore.scheduleRefreshWorkspace(wsId, ws.rootPath, 450);
+          }
+        });
+      }
+
       if (!skipRemoteImgAuto && tab.kind === "markdown" && !tab.isVirtual && !tab.readOnly) {
         const wsStore = useWorkspaceStore();
         const effectiveMode = wsStore.getEffectiveRemoteImageMode(
@@ -855,7 +866,7 @@ export const useTabsStore = defineStore("tabs", () => {
     }
   }
 
-  async function reloadTabFromDisk(tabId: string) {
+  async function reloadTabFromDisk(tabId: string, silent = false) {
     const tab = findTabById(tabId);
     if (!tab) return;
     try {
@@ -874,9 +885,9 @@ export const useTabsStore = defineStore("tabs", () => {
         }
       }
       void ipc.deleteRecoveryDraft(tab.path).catch(() => {});
-      showToast("已重新加载磁盘最新版本");
+      if (!silent) showToast("已重新加载磁盘最新版本");
     } catch (err) {
-      showToast(`重新加载失败: ${parseIpcError(err).message}`);
+      if (!silent) showToast(`重新加载失败: ${parseIpcError(err).message}`);
     }
   }
 

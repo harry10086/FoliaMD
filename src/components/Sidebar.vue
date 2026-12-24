@@ -39,6 +39,7 @@ import {
   FileCode2,
   AlertTriangle,
   ImageOff,
+  GitBranch,
 } from "lucide-vue-next";
 import FileTreeNode from "./FileTreeNode.vue";
 import {
@@ -71,6 +72,7 @@ import {
 } from "@/stores/workspace";
 import { useTabsStore } from "@/stores/tabs";
 import { useSettingsStore } from "@/stores/settings";
+import { useGitStore } from "@/stores/git";
 import { useI18n } from "@/core/i18n";
 
 const { t } = useI18n();
@@ -95,6 +97,23 @@ function toggleAutoHide(e: MouseEvent) {
 const wsStore = useWorkspaceStore();
 const tabsStore = useTabsStore();
 const settings = useSettingsStore();
+const gitStore = useGitStore();
+
+// Auto-probe Git status once per workspace when added/changed
+watch(
+  () => wsStore.workspaces.map((w) => `${w.id}:${w.rootPath}:${w.missing ? 1 : 0}`).join("|"),
+  () => {
+    const activeIds = new Set(wsStore.workspaces.map((w) => w.id));
+    for (const id of Object.keys(gitStore.statuses)) {
+      if (!activeIds.has(id)) gitStore.removeWorkspaceStatus(id);
+    }
+    for (const ws of wsStore.workspaces) {
+      if (!ws.missing && !gitStore.getWorkspaceStatus(ws.id)) {
+        gitStore.scheduleRefreshWorkspace(ws.id, ws.rootPath, 200);
+      }
+    }
+  }
+);
 
 const showRecentView = ref(false);
 const treeScrollRef = ref<HTMLDivElement | null>(null);
@@ -1679,6 +1698,16 @@ async function handleDropMove(payload: { srcPath: string; destDir: string }) {
               <ChevronRight v-else :size="14" class="ws-chevron" />
               <AlertTriangle v-if="ws.missing" :size="13" class="ws-missing-ico" />
               <span class="ws-name" :class="{ 'is-missing': ws.missing }">{{ ws.name }}</span>
+              <button
+                v-if="gitStore.isGitRepo(ws.id)"
+                class="ws-git-pill"
+                :class="{ 'is-dirty': (gitStore.getWorkspaceStatus(ws.id)?.files.length ?? 0) > 0 }"
+                @click.stop="gitStore.openPanel(ws.id)"
+                :data-tip="t('git.wsBadgeTip', { branch: gitStore.getWorkspaceStatus(ws.id)?.branch || 'HEAD', count: gitStore.getWorkspaceStatus(ws.id)?.files.length ?? 0 })"
+              >
+                <GitBranch :size="11" />
+                <span>{{ (gitStore.getWorkspaceStatus(ws.id)?.files.length ?? 0) > 0 ? gitStore.getWorkspaceStatus(ws.id)?.files.length : (gitStore.getWorkspaceStatus(ws.id)?.branch || "git") }}</span>
+              </button>
               <div class="ws-actions" @click.stop>
                 <button
                   class="ws-action-btn"
@@ -1834,9 +1863,16 @@ async function handleDropMove(payload: { srcPath: string; destDir: string }) {
             </button>
             <button
               class="ctx-item"
-              @click="wsStore.refreshWorkspace(ctxMenu.workspace.id); closeContextMenu()"
+              @click="wsStore.refreshWorkspace(ctxMenu.workspace.id); if (gitStore.isGitRepo(ctxMenu.workspace.id)) gitStore.scheduleRefreshWorkspace(ctxMenu.workspace.id, ctxMenu.workspace.rootPath, 50); closeContextMenu()"
             >
               <RefreshCw :size="14" /> {{ t("sidebar.ctxRefreshWs") }}
+            </button>
+            <button
+              v-if="gitStore.isGitRepo(ctxMenu.workspace.id)"
+              class="ctx-item"
+              @click="gitStore.openPanel(ctxMenu.workspace.id); closeContextMenu()"
+            >
+              <GitBranch :size="14" /> {{ t("git.ctxOpenPanel") }}
             </button>
             <div class="ctx-sep" />
             <div class="ctx-section-label">
@@ -2668,6 +2704,40 @@ async function handleDropMove(payload: { srcPath: string; destDir: string }) {
 }
 .workspace-header.is-active-ws .ws-action-btn {
   color: var(--accent);
+}
+.ws-git-pill {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--sidebar-border);
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
+  color: var(--sidebar-text-muted);
+  font-size: 10.5px;
+  font-family: var(--font-code);
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s, background 0.12s;
+}
+.ws-git-pill span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-git-pill.is-dirty {
+  color: #d97706;
+  border-color: rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.1);
+}
+.ws-git-pill:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 .ws-action-btn:hover {
   background: var(--bg-surface);

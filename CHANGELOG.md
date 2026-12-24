@@ -1,5 +1,19 @@
 # 更新日志 (Changelog)
 
+## v0.3.2
+
+### ✨ 新增功能
+- **笔记库支持轻量 Git 管理（第一阶段，基于系统 `git` CLI）**：
+  - **零新依赖、零闲置开销**：复用系统已安装的 `git` 命令（自动继承本机 SSH 密钥、凭据管理、GPG 签名与代理配置），Windows 下静默运行无黑框闪烁，保留中文路径不转义；非 Git 笔记库不显示任何 Git UI 且无后台开销。
+  - **侧边栏状态与文件树标记**：仅当笔记库是 Git 仓库时，在工作区标题栏显示当前分支 / 未提交变更数徽章及右键菜单「Git 状态与同步」；文件树显示 `M / A / ? / D / R / C` 状态角标，含未提交变更的文件夹显示橙色提示点。
+  - **按需懒加载 Git 面板**：支持查看分支与 `↑ahead / ↓behind` 计数、一键 `Pull`（拉取前自动保存脏标签，拉取后刷新目录树并静默重载未修改的已打开标签）、一键 `Push`、`Ctrl+Enter` 提交全部变更、点击变更文件直接复用 `DiffModal` 查看与 `HEAD` 的并排对比，以及一键在内置终端中打开以处理冲突或鉴权。
+  - **全后台异步执行与四语言支持**：5 个 Git 命令均为 `#[tauri::command(async)]` 后台线程执行，不阻塞界面，并补齐 `zh-CN` / `zh-TW` / `en-US` / `ja-JP` 四份语言包文案。
+
+### 🔧 构建与 CI 优化
+- **优化 GitHub Actions macOS 构建资源池调度**：`release.yml` 中 `aarch64-apple-darwin` 固定使用 `macos-15`、`x86_64-apple-darwin` 改为独立 Intel 池 `macos-15-intel`；`build.yml` 固定 `macos-15` 并跳过 `release:` 提交；两个工作流均新增 `concurrency`（`cancel-in-progress: true`），减少因托管 macOS 资源池拥堵导致的排队超时失败。
+
+---
+
 ## v0.3.1
 
 ### ✨ 新增功能

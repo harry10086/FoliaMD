@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   publish-tauri:
     strategy:
@@ -18,10 +22,10 @@ jobs:
           - platform: windows-latest
             rust_target: x86_64-pc-windows-msvc
             args: ""
-          - platform: macos-latest
+          - platform: macos-15
             rust_target: aarch64-apple-darwin
             args: "--target aarch64-apple-darwin"
-          - platform: macos-latest
+          - platform: macos-15-intel
             rust_target: x86_64-apple-darwin
             args: "--target x86_64-apple-darwin"
           - platform: ubuntu-22.04

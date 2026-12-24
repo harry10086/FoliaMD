@@ -2,6 +2,7 @@ pub mod commands;
 pub mod config;
 pub mod error;
 pub mod fs;
+pub mod git;
 pub mod history;
 pub mod protocol;
 pub mod search;
@@ -655,6 +656,11 @@ pub fn run() {
             commands::find_note_exclusive_images,
             commands::find_workspace_unused_images,
             commands::delete_paths_to_trash,
+            commands::git_get_status,
+            commands::git_diff_file,
+            commands::git_commit_all,
+            commands::git_pull,
+            commands::git_push,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Folia application");

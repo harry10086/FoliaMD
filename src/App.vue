@@ -10,6 +10,7 @@ const SettingsModal = defineAsyncComponent(() => import("@/components/SettingsMo
 const QuickOpenModal = defineAsyncComponent(() => import("@/components/QuickOpenModal.vue"));
 const DiffModal = defineAsyncComponent(() => import("@/components/DiffModal.vue"));
 const HistoryModal = defineAsyncComponent(() => import("@/components/HistoryModal.vue"));
+const GitPanelModal = defineAsyncComponent(() => import("@/components/GitPanelModal.vue"));
 import { ipc, isTauriRuntime, isWindowsPlatform, parseIpcError } from "@/core/ipc/client";
 import {
   getEffectiveShortcuts,
@@ -23,6 +24,7 @@ import { checkGithubUpdate } from "@/core/update/updater";
 import { useSettingsStore, registerConfigPersistHook } from "@/stores/settings";
 import { useWorkspaceStore, isValidSortOrder, type SortOrder } from "@/stores/workspace";
 import { useTabsStore, type SavedWorkspaceLayout } from "@/stores/tabs";
+import { useGitStore } from "@/stores/git";
 import { useI18n } from "@/core/i18n";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -37,6 +39,7 @@ const isWindowFullscreen = ref(false);
 const settings = useSettingsStore();
 const wsStore = useWorkspaceStore();
 const tabsStore = useTabsStore();
+const gitStore = useGitStore();
 
 const sidebarVisible = ref(true);
 const sidebarHovered = ref(false);
@@ -164,6 +167,7 @@ function syncSnapMaxButtonRect() {
     quickOpenVisible.value ||
     tabsStore.diffState.open ||
     Boolean(tabsStore.historyModalTabId) ||
+    Boolean(gitStore.panelWorkspaceId) ||
     Boolean(lightbox.value);
   if (!el || anyModalOpen) {
     void ipc.setMaxButtonRect(0, 0, 0, 0, false).catch(() => {});
@@ -193,6 +197,7 @@ watch(
     quickOpenVisible.value,
     tabsStore.diffState.open,
     tabsStore.historyModalTabId,
+    Boolean(gitStore.panelWorkspaceId),
     Boolean(lightbox.value),
     settings.state.uiScale,
   ],
@@ -470,6 +475,7 @@ async function hydrateApp() {
       }
     }
     await tabsStore.checkRecoveryDrafts();
+    void gitStore.refreshAll();
   } catch (err) {
     console.error("Failed to hydrate config:", err);
   } finally {
@@ -842,7 +848,13 @@ onMounted(async () => {
       }
     }
     const pendingTreePaths = new Set<string>();
-    unlistenExternal = await ipc.onExternalFileChanged((ev) => void tabsStore.handleExternalFileEvent(ev));
+    unlistenExternal = await ipc.onExternalFileChanged((ev) => {
+      void tabsStore.handleExternalFileEvent(ev);
+      const ws = wsStore.findWorkspaceForPath(ev.path);
+      if (ws && gitStore.isGitRepo(ws.id)) {
+        gitStore.scheduleRefreshWorkspace(ws.id, ws.rootPath, 450);
+      }
+    });
     unlistenOpenFiles = await ipc.onOpenExternalFiles((paths) => {
       if (paths.length > 0) void tabsStore.openExternalPaths(paths);
     });
@@ -1128,6 +1140,7 @@ onBeforeUnmount(() => {
     <QuickOpenModal v-if="quickOpenVisible" :open="quickOpenVisible" @close="quickOpenVisible = false" />
     <DiffModal v-if="tabsStore.diffState.open" />
     <HistoryModal v-if="tabsStore.historyModalTabId" />
+    <GitPanelModal v-if="gitStore.panelWorkspaceId" />
     <GlobalTooltip />
 
     <Teleport to="body">

@@ -17,12 +17,8 @@ import {
   GripVertical,
 } from "lucide-vue-next";
 import type { FileNode } from "@/core/ipc/client";
-import {
-  getParentPath,
-  normalizePathKey,
-  sortOrderLabel,
-  useWorkspaceStore,
-} from "@/stores/workspace";
+import { useWorkspaceStore, getParentPath, normalizePathKey, sortOrderLabel } from "@/stores/workspace";
+import { useGitStore } from "@/stores/git";
 import { useI18n } from "@/core/i18n";
 
 const { t } = useI18n();
@@ -40,7 +36,15 @@ const emit = defineEmits<{
 }>();
 
 const wsStore = useWorkspaceStore();
+const gitStore = useGitStore();
 const dropZone = ref<"before" | "inside" | "after" | null>(null);
+
+const gitStatus = computed(() =>
+  !isFolder.value ? gitStore.getFileStatus(props.node.path) : null
+);
+const folderHasGitChanges = computed(() =>
+  isFolder.value && gitStore.hasDirtyChildren(props.node.path)
+);
 
 const isFolder = computed(() => props.node.kind === "folder");
 const isExpanded = computed(() => isFolder.value && wsStore.isFolderExpanded(props.node.path));
@@ -213,6 +217,15 @@ function handleDrop(event: DragEvent) {
       <span class="tree-label">{{ node.name }}</span>
 
       <span
+        v-if="gitStatus"
+        class="git-tree-badge"
+        :class="`is-${gitStatus.statusCode === 'A' || gitStatus.statusCode === '?' ? 'added' : gitStatus.statusCode === 'D' ? 'deleted' : gitStatus.statusCode === 'C' ? 'conflict' : gitStatus.statusCode === 'R' ? 'renamed' : 'modified'}`"
+      >
+        {{ gitStatus.statusCode }}
+      </span>
+      <span v-else-if="folderHasGitChanges" class="git-folder-dot" />
+
+      <span
         v-if="explicitSort"
         class="folder-sort-icon"
         :data-tip="t('sort.folderSortTip', { label: sortOrderLabel(explicitSort) })"
@@ -304,5 +317,28 @@ function handleDrop(event: DragEvent) {
   opacity: 1;
   color: var(--accent);
   background: var(--accent-soft);
+}
+.git-tree-badge {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-family: var(--font-code);
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 3px;
+}
+.git-tree-badge.is-modified { color: #d97706; }
+.git-tree-badge.is-added { color: #10b981; }
+.git-tree-badge.is-deleted { color: #ef4444; }
+.git-tree-badge.is-renamed { color: #3b82f6; }
+.git-tree-badge.is-conflict { color: #e11d48; }
+.git-folder-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #d97706;
+  opacity: 0.78;
+  margin-right: 2px;
 }
 </style>

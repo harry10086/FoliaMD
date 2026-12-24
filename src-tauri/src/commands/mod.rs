@@ -2416,6 +2416,39 @@ pub async fn delete_paths_to_trash(paths: Vec<String>) -> Result<usize, FoliaErr
     .await
 }
 
+#[tauri::command(async)]
+pub async fn git_get_status(
+    workspace_root: String,
+) -> Result<crate::git::GitStatusResult, FoliaError> {
+    run_blocking_io(move || crate::git::get_status(Path::new(&workspace_root))).await
+}
+
+#[tauri::command(async)]
+pub async fn git_diff_file(
+    workspace_root: String,
+    rel_path: String,
+) -> Result<crate::git::GitFileDiff, FoliaError> {
+    run_blocking_io(move || crate::git::diff_file(Path::new(&workspace_root), &rel_path)).await
+}
+
+#[tauri::command(async)]
+pub async fn git_commit_all(
+    workspace_root: String,
+    message: String,
+) -> Result<String, FoliaError> {
+    run_blocking_io(move || crate::git::commit_all(Path::new(&workspace_root), &message)).await
+}
+
+#[tauri::command(async)]
+pub async fn git_pull(workspace_root: String) -> Result<String, FoliaError> {
+    run_blocking_io(move || crate::git::pull(Path::new(&workspace_root))).await
+}
+
+#[tauri::command(async)]
+pub async fn git_push(workspace_root: String) -> Result<String, FoliaError> {
+    run_blocking_io(move || crate::git::push(Path::new(&workspace_root))).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

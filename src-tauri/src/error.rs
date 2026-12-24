@@ -43,6 +43,9 @@ pub enum FoliaError {
 
     #[error("Config error: {0}")]
     Config(String),
+
+    #[error("Git error: {0}")]
+    Git(String),
 }
 
 #[derive(Serialize)]
@@ -107,6 +110,11 @@ impl Serialize for FoliaError {
             },
             FoliaError::Config(m) => SerializedError {
                 code: "CONFIG_ERROR",
+                message: m.clone(),
+                conflict: None,
+            },
+            FoliaError::Git(m) => SerializedError {
+                code: "GIT_ERROR",
                 message: m.clone(),
                 conflict: None,
             },

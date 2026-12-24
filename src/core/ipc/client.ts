@@ -695,4 +695,52 @@ export const ipc = {
   deletePathsToTrash(paths: string[]): Promise<number> {
     return invoke<number>("delete_paths_to_trash", { paths });
   },
+
+  gitGetStatus(workspaceRoot: string): Promise<GitStatusResult> {
+    return invoke<GitStatusResult>("git_get_status", { workspaceRoot });
+  },
+
+  gitDiffFile(workspaceRoot: string, relPath: string): Promise<GitFileDiff> {
+    return invoke<GitFileDiff>("git_diff_file", { workspaceRoot, relPath });
+  },
+
+  gitCommitAll(workspaceRoot: string, message: string): Promise<string> {
+    return invoke<string>("git_commit_all", { workspaceRoot, message });
+  },
+
+  gitPull(workspaceRoot: string): Promise<string> {
+    return invoke<string>("git_pull", { workspaceRoot });
+  },
+
+  gitPush(workspaceRoot: string): Promise<string> {
+    return invoke<string>("git_push", { workspaceRoot });
+  },
 };
+
+export interface GitFileStatus {
+  relPath: string;
+  absPath: string;
+  statusCode: "M" | "A" | "D" | "R" | "?" | "C" | string;
+  xy: string;
+  staged: boolean;
+  conflict: boolean;
+}
+
+export interface GitStatusResult {
+  gitAvailable: boolean;
+  isRepo: boolean;
+  repoRoot: string | null;
+  branch: string | null;
+  ahead: number;
+  behind: number;
+  files: GitFileStatus[];
+}
+
+export interface GitFileDiff {
+  relPath: string;
+  absPath: string;
+  leftLabel: string;
+  rightLabel: string;
+  contentLeft: string;
+  contentRight: string;
+}
