@@ -478,10 +478,20 @@ pub fn run() {
                 }
                 #[cfg(target_os = "windows")]
                 {
-                    // Disable unused Edge/Chromium features to trim idle WebView2 memory and background threads
-                    wb = wb.additional_browser_args(
+                    // Disable unused Edge/Chromium features to trim idle WebView2 memory and background threads.
+                    // Preserve any user/benchmark `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` because setting
+                    // `additional_browser_args` overrides the environment variable in WebView2.
+                    let mut browser_args = String::from(
                         "--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter --disable-background-networking --disable-component-update --disable-sync",
                     );
+                    if let Ok(extra) = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
+                        let extra = extra.trim();
+                        if !extra.is_empty() {
+                            browser_args.push(' ');
+                            browser_args.push_str(extra);
+                        }
+                    }
+                    wb = wb.additional_browser_args(&browser_args);
                 }
                 let win = wb.build()?;
                 #[cfg(target_os = "windows")]

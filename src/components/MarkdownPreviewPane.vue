@@ -299,7 +299,7 @@ async function enhanceChunkDom(root: HTMLElement, gen: number) {
       wrap.className = "folia-preview-code-wrap is-folded";
       preEl.parentNode?.insertBefore(wrap, preEl);
       wrap.appendChild(preEl);
-      const hiddenCount = lineCount - 3;
+      const hiddenCount = lineCount - 6;
       const toggleBtn = document.createElement("button");
       toggleBtn.type = "button";
       toggleBtn.className = "folia-preview-code-fold-bar";

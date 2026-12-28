@@ -442,28 +442,35 @@ class MermaidWidget extends WidgetType {
     const renderId = `folia-mmd-${Math.random().toString(36).slice(2, 9)}`;
     loadMermaid()
       .then(async (mermaid) => {
-        const { svg } = await mermaid.render(renderId, this.code);
-        box.innerHTML = svg;
-        const svgEl = box.querySelector("svg");
-        if (svgEl) {
-          if (svgEl.getAttribute("viewBox")) {
-            svgEl.removeAttribute("height");
+        try {
+          const { svg } = await mermaid.render(renderId, this.code);
+          if (!box.isConnected) return;
+          box.innerHTML = svg;
+          const svgEl = box.querySelector("svg");
+          if (svgEl) {
+            if (svgEl.getAttribute("viewBox")) {
+              svgEl.removeAttribute("height");
+            }
+            svgEl.style.maxWidth = "100%";
+            svgEl.style.height = "auto";
+            attachMermaidExportToolbar(box, () => box.querySelector("svg"));
           }
-          svgEl.style.maxWidth = "100%";
-          svgEl.style.height = "auto";
-          attachMermaidExportToolbar(box, () => box.querySelector("svg"));
-        }
-        // CRITICAL: Inform CodeMirror 6 to re-measure the block height after async SVG render!
-        if (view.dom.isConnected) {
-          requestAnimationFrame(() => {
-            view.requestMeasure();
-            setTimeout(() => {
-              if (view.dom.isConnected) view.requestMeasure();
-            }, 60);
-          });
+          // CRITICAL: Inform CodeMirror 6 to re-measure the block height after async SVG render!
+          if (view.dom.isConnected) {
+            requestAnimationFrame(() => {
+              view.requestMeasure();
+              setTimeout(() => {
+                if (view.dom.isConnected) view.requestMeasure();
+              }, 60);
+            });
+          }
+        } finally {
+          document.getElementById(`d${renderId}`)?.remove();
         }
       })
       .catch((err) => {
+        document.getElementById(`d${renderId}`)?.remove();
+        if (!box.isConnected) return;
         box.classList.add("is-error");
         box.textContent = `Mermaid 语法错误: ${err?.message ?? err}`;
         if (view.dom.isConnected) view.requestMeasure();
@@ -489,7 +496,201 @@ function escapeHtml(s: string): string {
 }
 
 const CODE_AUTO_FOLD_THRESHOLD = 20;
-const CODE_FOLD_PREVIEW_LINES = 3;
+const CODE_FOLD_PREVIEW_LINES = 6;
+
+interface LivePreviewDomMeta {
+  kind: "math" | "mermaid";
+  timer: number | null;
+  seq: number;
+  hasValidSvg: boolean;
+  lastCode: string;
+  bodyEl: HTMLDivElement;
+  errorEl: HTMLDivElement;
+}
+
+const livePreviewMetaMap = new WeakMap<HTMLElement, LivePreviewDomMeta>();
+
+function scheduleLiveEditRender(dom: HTMLElement, view: EditorView, code: string, immediate: boolean) {
+  const meta = livePreviewMetaMap.get(dom);
+  if (!meta) return;
+  meta.lastCode = code;
+  if (meta.timer !== null) {
+    window.clearTimeout(meta.timer);
+    meta.timer = null;
+  }
+  const trimmed = code.trim();
+  const seq = ++meta.seq;
+
+  const runRender = () => {
+    meta.timer = null;
+    if (!dom.isConnected || seq !== meta.seq) return;
+    if (!trimmed) {
+      meta.hasValidSvg = false;
+      meta.bodyEl.innerHTML = "";
+      const ph = document.createElement("span");
+      ph.className = "folia-live-edit-preview-placeholder";
+      ph.textContent = meta.kind === "math" ? "输入 LaTeX 公式后实时预览..." : "输入 Mermaid 图表代码后实时预览...";
+      meta.bodyEl.appendChild(ph);
+      meta.errorEl.hidden = true;
+      meta.errorEl.textContent = "";
+      if (view.dom.isConnected) requestAnimationFrame(() => view.requestMeasure());
+      return;
+    }
+
+    if (meta.kind === "math") {
+      void loadKatex()
+        .then((katex) => {
+          if (!dom.isConnected || seq !== meta.seq) return;
+          let errMsg = "";
+          try {
+            katex.default.render(trimmed, meta.bodyEl, {
+              displayMode: true,
+              throwOnError: true,
+              strict: false,
+            });
+          } catch (err) {
+            errMsg = err instanceof Error ? err.message : String(err);
+            katex.default.render(trimmed, meta.bodyEl, {
+              displayMode: true,
+              throwOnError: false,
+              strict: false,
+            });
+          }
+          if (errMsg) {
+            meta.errorEl.hidden = false;
+            meta.errorEl.textContent = errMsg.replace(/^KaTeX parse error:\s*/i, "");
+          } else {
+            meta.errorEl.hidden = true;
+            meta.errorEl.textContent = "";
+          }
+          if (view.dom.isConnected) {
+            requestAnimationFrame(() => view.requestMeasure());
+          }
+        })
+        .catch(() => {
+          if (!dom.isConnected || seq !== meta.seq) return;
+          meta.bodyEl.textContent = trimmed;
+        });
+      return;
+    }
+
+    // Mermaid: debounce & preserve last valid SVG on temporary syntax errors while typing
+    const renderId = `folia-mmd-live-${Math.random().toString(36).slice(2, 9)}`;
+    void loadMermaid()
+      .then(async (mermaid) => {
+        try {
+          const { svg } = await mermaid.render(renderId, trimmed);
+          if (!dom.isConnected || seq !== meta.seq) return;
+          meta.bodyEl.innerHTML = svg;
+          const svgEl = meta.bodyEl.querySelector("svg");
+          if (svgEl) {
+            if (svgEl.getAttribute("viewBox")) {
+              svgEl.removeAttribute("height");
+            }
+            svgEl.style.maxWidth = "100%";
+            svgEl.style.height = "auto";
+            attachMermaidExportToolbar(meta.bodyEl, () => meta.bodyEl.querySelector("svg"));
+          }
+          meta.hasValidSvg = true;
+          meta.errorEl.hidden = true;
+          meta.errorEl.textContent = "";
+          if (view.dom.isConnected) {
+            requestAnimationFrame(() => {
+              view.requestMeasure();
+              setTimeout(() => {
+                if (view.dom.isConnected) view.requestMeasure();
+              }, 60);
+            });
+          }
+        } finally {
+          document.getElementById(`d${renderId}`)?.remove();
+        }
+      })
+      .catch((err) => {
+        document.getElementById(`d${renderId}`)?.remove();
+        if (!dom.isConnected || seq !== meta.seq) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (meta.hasValidSvg) {
+          meta.errorEl.hidden = false;
+          meta.errorEl.textContent = `语法未完成（已保留上一帧）: ${msg}`;
+        } else {
+          meta.bodyEl.innerHTML = "";
+          meta.errorEl.hidden = false;
+          meta.errorEl.textContent = `Mermaid 语法错误: ${msg}`;
+        }
+        if (view.dom.isConnected) requestAnimationFrame(() => view.requestMeasure());
+      });
+  };
+
+  if (immediate) {
+    // Defer to next macrotask so CodeMirror finishes attaching the widget DOM (dom.isConnected === true)
+    meta.timer = window.setTimeout(runRender, 0);
+  } else {
+    const delay = meta.kind === "math" ? 80 : 260;
+    meta.timer = window.setTimeout(runRender, delay);
+  }
+}
+
+class LiveEditPreviewWidget extends WidgetType {
+  constructor(
+    readonly kind: "math" | "mermaid",
+    readonly code: string
+  ) {
+    super();
+  }
+  eq(other: LiveEditPreviewWidget) {
+    return other.kind === this.kind && other.code === this.code;
+  }
+  toDOM(view: EditorView) {
+    const shell = document.createElement("div");
+    shell.className = "folia-block-shell folia-live-edit-preview-shell";
+    const card = document.createElement("div");
+    card.className = `folia-live-edit-preview is-${this.kind}`;
+    const badge = document.createElement("div");
+    badge.className = "folia-live-edit-preview-badge";
+    badge.textContent = this.kind === "math" ? "公式实时预览" : "Mermaid 实时预览";
+    const bodyEl = document.createElement("div");
+    bodyEl.className = this.kind === "math" ? "folia-live-edit-preview-body is-math" : "folia-live-edit-preview-body folia-md-mermaid is-live-edit";
+    const errorEl = document.createElement("div");
+    errorEl.className = "folia-live-edit-preview-error";
+    errorEl.hidden = true;
+    card.appendChild(badge);
+    card.appendChild(bodyEl);
+    card.appendChild(errorEl);
+    shell.appendChild(card);
+
+    livePreviewMetaMap.set(shell, {
+      kind: this.kind,
+      timer: null,
+      seq: 0,
+      hasValidSvg: false,
+      lastCode: "",
+      bodyEl,
+      errorEl,
+    });
+    observeWidgetResize(shell, view);
+    scheduleLiveEditRender(shell, view, this.code, true);
+    return shell;
+  }
+  updateDOM(dom: HTMLElement, view: EditorView) {
+    const meta = livePreviewMetaMap.get(dom);
+    if (!meta || meta.kind !== this.kind) return false;
+    if (meta.lastCode === this.code) return true;
+    scheduleLiveEditRender(dom, view, this.code, false);
+    return true;
+  }
+  destroy(dom: HTMLElement) {
+    const meta = livePreviewMetaMap.get(dom);
+    if (meta && meta.timer !== null) {
+      window.clearTimeout(meta.timer);
+      meta.timer = null;
+    }
+    unobserveWidgetResize(dom);
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
 
 class CodeBlockWidget extends WidgetType {
   constructor(
@@ -2540,6 +2741,7 @@ interface CachedBlockEntry {
   from: number;
   to: number;
   decoration: Decoration;
+  editPreviewDecoration?: Decoration;
 }
 
 interface BlockWidgetsState {
@@ -2580,10 +2782,25 @@ function createBlockWidgetsField(cb: LivePreviewCallbacks) {
             const innerStart = Math.min(line.to + 1, doc.line(endLn).from);
             const innerEnd = Math.max(innerStart, doc.line(endLn).from - 1);
             const code = innerStart <= doc.line(endLn).from ? state.sliceDoc(innerStart, innerEnd) : "";
-            const decoration = /^mermaid$/i.test(lang)
-              ? Decoration.replace({ widget: new MermaidWidget(code.trim()), block: true })
+            const isMermaid = /^mermaid$/i.test(lang);
+            const trimmedCode = code.trim();
+            const decoration = isMermaid
+              ? Decoration.replace({ widget: new MermaidWidget(trimmedCode), block: true })
               : Decoration.replace({ widget: new CodeBlockWidget(code, lang), block: true });
-            entries.push({ from: blockFrom, to: blockTo, decoration });
+            entries.push({
+              from: blockFrom,
+              to: blockTo,
+              decoration,
+              ...(isMermaid
+                ? {
+                    editPreviewDecoration: Decoration.widget({
+                      widget: new LiveEditPreviewWidget("mermaid", trimmedCode),
+                      block: true,
+                      side: 1,
+                    }),
+                  }
+                : {}),
+            });
             ln = endLn + 1;
             continue;
           }
@@ -2600,6 +2817,11 @@ function createBlockWidgetsField(cb: LivePreviewCallbacks) {
               from: blockFrom,
               to: blockTo,
               decoration: Decoration.replace({ widget: new MathWidget(tex, true), block: true }),
+              editPreviewDecoration: Decoration.widget({
+                widget: new LiveEditPreviewWidget("math", tex),
+                block: true,
+                side: 1,
+              }),
             });
             ln = endLn + 1;
             continue;
@@ -2743,6 +2965,8 @@ function createBlockWidgetsField(cb: LivePreviewCallbacks) {
       const expanded = focused && selRanges.some((r) => r.from <= b.to && r.to >= b.from);
       if (!expanded) {
         builder.add(b.from, b.to, b.decoration);
+      } else if (b.editPreviewDecoration) {
+        builder.add(b.to, b.to, b.editPreviewDecoration);
       }
     }
     return builder.finish();
@@ -2902,7 +3126,9 @@ function balanceHalfSelectedInlineMarkers(
     const afterPrefix = fromLine.from + blockPrefixM[1].length;
     const isMultiLine = fromLine.number < toLine.number;
     const reachedLineEnd = nextTo >= fromLine.to;
-    if (nextFrom === afterPrefix && (isMultiLine || reachedLineEnd)) {
+    if (isMultiLine && nextFrom > fromLine.from && nextFrom <= afterPrefix) {
+      nextFrom = fromLine.from;
+    } else if (!isMultiLine && nextFrom === afterPrefix && reachedLineEnd) {
       nextFrom = fromLine.from;
     }
   }
@@ -2956,21 +3182,38 @@ export function createMarkdownLivePreviewExtension(cb: LivePreviewCallbacks): Ex
             const sel = this.view.state.selection.main;
             if (
               cb.isLiveMode() &&
-              !this.keepExpandedForSelection &&
               this.lastMouseDownDetail < 2 &&
               !sel.empty
             ) {
-              const balanced = balanceHalfSelectedInlineMarkers(
-                this.view.state.doc,
-                sel.from,
-                sel.to
-              );
-              if (balanced.from !== sel.from || balanced.to !== sel.to) {
+              const doc = this.view.state.doc;
+              const fromLine = doc.lineAt(sel.from);
+              const toLine = doc.lineAt(sel.to);
+              let nextFrom = sel.from;
+              let nextTo = sel.to;
+
+              if (!this.keepExpandedForSelection) {
+                const balanced = balanceHalfSelectedInlineMarkers(doc, sel.from, sel.to);
+                nextFrom = balanced.from;
+                nextTo = balanced.to;
+              } else if (fromLine.number < toLine.number) {
+                // Even when dragging started on an already-expanded line (e.g. clicked line 2
+                // then dragged up to line 1), include leading block prefix (`> `, `# `, etc.)
+                // if the drag stopped at the visible start of the top line.
+                const blockPrefixM = BLOCK_LINE_PREFIX_RE.exec(fromLine.text);
+                if (blockPrefixM) {
+                  const afterPrefix = fromLine.from + blockPrefixM[1].length;
+                  if (nextFrom > fromLine.from && nextFrom <= afterPrefix) {
+                    nextFrom = fromLine.from;
+                  }
+                }
+              }
+
+              if (nextFrom !== sel.from || nextTo !== sel.to) {
                 const forward = sel.head >= sel.anchor;
                 this.view.dispatch({
                   selection: {
-                    anchor: forward ? balanced.from : balanced.to,
-                    head: forward ? balanced.to : balanced.from,
+                    anchor: forward ? nextFrom : nextTo,
+                    head: forward ? nextTo : nextFrom,
                   },
                   effects: refreshLivePreviewEffect.of(null),
                 });
@@ -3061,5 +3304,56 @@ export function createMarkdownLivePreviewExtension(cb: LivePreviewCallbacks): Ex
     editorFocusEffect.of(focusing)
   );
 
-  return [editorFocusedField, focusTracker, inlinePlugin, createBlockWidgetsField(cb), linkClickHandler];
+  // Paints a crisp full-box highlight on fully selected blockquote lines in Live Preview,
+  // eliminating CM6 drawSelection's top glyph half-leading strip and left margin stair-step.
+  const quoteSelectionPlugin = ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
+      constructor(view: EditorView) {
+        this.decorations = this.build(view);
+      }
+      update(update: ViewUpdate) {
+        if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusChanged) {
+          this.decorations = this.build(update.view);
+        }
+      }
+      private build(view: EditorView): DecorationSet {
+        if (!cb.isLiveMode()) return Decoration.none;
+        const ranges = view.state.selection.ranges;
+        if (ranges.every((r) => r.empty)) return Decoration.none;
+        const doc = view.state.doc;
+        const builder = new RangeSetBuilder<Decoration>();
+        const lineDeco = Decoration.line({ class: "cm-md-quote-selected" });
+        const seen = new Set<number>();
+
+        for (const r of ranges) {
+          if (r.empty) continue;
+          const startLn = doc.lineAt(Math.max(r.from, view.viewport.from)).number;
+          const endLn = doc.lineAt(Math.min(r.to, view.viewport.to)).number;
+          for (let ln = startLn; ln <= endLn; ln++) {
+            if (seen.has(ln)) continue;
+            const line = doc.line(ln);
+            const qm = /^(\s*(?:>\s*)+)/.exec(line.text);
+            if (!qm) continue;
+            const afterPrefix = line.from + qm[1].length;
+            if (r.from <= afterPrefix && r.to >= line.to) {
+              seen.add(ln);
+              builder.add(line.from, line.from, lineDeco);
+            }
+          }
+        }
+        return builder.finish();
+      }
+    },
+    { decorations: (v) => v.decorations }
+  );
+
+  return [
+    editorFocusedField,
+    focusTracker,
+    inlinePlugin,
+    quoteSelectionPlugin,
+    createBlockWidgetsField(cb),
+    linkClickHandler,
+  ];
 }

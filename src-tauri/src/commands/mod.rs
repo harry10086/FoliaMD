@@ -146,26 +146,55 @@ pub async fn read_file(path: String) -> Result<tauri::ipc::Response, FoliaError>
 }
 
 #[allow(clippy::too_many_arguments)]
-#[tauri::command]
-pub async fn save_file(
-    state: State<'_, AppRuntimeState>,
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveFileMeta {
     path: String,
-    content: String,
     encoding: String,
     has_bom: bool,
     line_ending: String,
+    #[serde(default)]
     expected_hash: Option<String>,
+    #[serde(default)]
     force: bool,
+}
+
+#[tauri::command]
+pub async fn save_file(
+    state: State<'_, AppRuntimeState>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<SaveFileResult, FoliaError> {
+    // Parse binary IPC frame `[u32 LE metaLen][metaJson][rawUtf8]` to avoid JSON escaping of large docs
+    let (meta, raw_bytes): (SaveFileMeta, Vec<u8>) = match request.body() {
+        tauri::ipc::InvokeBody::Raw(buf) => {
+            if buf.len() < 4 {
+                return Err(FoliaError::InvalidPath("保存帧格式无效".into()));
+            }
+            let meta_len = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+            let meta_end = 4usize
+                .checked_add(meta_len)
+                .ok_or_else(|| FoliaError::InvalidPath("保存帧元数据长度溢出".into()))?;
+            if buf.len() < meta_end {
+                return Err(FoliaError::InvalidPath("保存帧元数据截断".into()));
+            }
+            let meta: SaveFileMeta = serde_json::from_slice(&buf[4..meta_end])
+                .map_err(|e| FoliaError::Config(format!("解析保存元数据失败: {e}")))?;
+            (meta, buf[meta_end..].to_vec())
+        }
+        tauri::ipc::InvokeBody::Json(_) => {
+            return Err(FoliaError::Config("save_file 仅支持二进制 IPC 帧".into()));
+        }
+    };
+
     let guard = state.watcher.guard.clone();
     let app_data_dir = state.app_data_dir.clone();
     run_blocking_io(move || {
-        let target = PathBuf::from(&path);
+        let target = PathBuf::from(&meta.path);
         let canon = canonicalize_clean(&target).unwrap_or_else(|_| target.clone());
         let canon_str = path_to_string(&canon);
 
-        if !force && canon.exists() {
-            if let Some(exp) = expected_hash {
+        if !meta.force && canon.exists() {
+            if let Some(exp) = meta.expected_hash {
                 if let Ok(disk_hash) = compute_disk_hash(&canon) {
                     if disk_hash != exp {
                         let disk_doc = fs::read_document(&canon)?;
@@ -182,15 +211,37 @@ pub async fn save_file(
             }
         }
 
-        let le = LineEnding::from_label(&line_ending);
-        let bytes = fs::encoding::encode_text(&content, &encoding, has_bom, le);
-        let precomputed_hash = fs::encoding::hash_bytes(&bytes);
+        let le = LineEnding::from_label(&meta.line_ending);
+        // Zero-copy fast path for standard UTF-8 LF without BOM (common case)
+        let bytes: std::borrow::Cow<'_, [u8]> = if meta.encoding.eq_ignore_ascii_case("UTF-8")
+            && !meta.has_bom
+            && le == LineEnding::Lf
+            && !raw_bytes.contains(&b'\r')
+        {
+            std::borrow::Cow::Borrowed(&raw_bytes)
+        } else {
+            let content = std::str::from_utf8(&raw_bytes)
+                .map_err(|e| FoliaError::Config(format!("保存内容 UTF-8 编码无效: {e}")))?;
+            std::borrow::Cow::Owned(fs::encoding::encode_text(
+                content,
+                &meta.encoding,
+                meta.has_bom,
+                le,
+            ))
+        };
 
-        guard.record_write(&canon_str, &precomputed_hash);
-
-        let (result, _) = fs::encode_and_write(&canon, &content, &encoding, has_bom, le)?;
+        // Compute hash & encode ONCE instead of twice
+        let new_hash = fs::encoding::hash_bytes(&bytes);
+        guard.record_write(&canon_str, &new_hash);
+        let file_meta = fs::write_atomic(&canon, &bytes)?;
         let _ = config::delete_draft(&app_data_dir, &canon_str);
-        Ok(result)
+
+        Ok(SaveFileResult {
+            path: canon_str,
+            hash: new_hash,
+            mtime_ms: fs::metadata_mtime_ms(&file_meta),
+            size_bytes: file_meta.len(),
+        })
     })
     .await
 }

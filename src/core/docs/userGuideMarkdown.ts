@@ -107,6 +107,14 @@ FoliaMD 支持为**每个笔记库**以及库内**任意子文件夹**单独指�
 - 在源码模式下将鼠标悬停在图片链接上，会自动弹出悬浮卡片预览图片与分辨率。
 - 在实时预览或分栏预览中点击任意图片，可打开全屏灯箱查看原图。
 
+### 3.5 \`/\` 斜杠模板与 \`\\\` 公式命令补全
+- **输入 \`/\` 插入常用模板**：在正文或空行输入 \`/\`（支持继续输入关键词过滤），可一键插入标题、待办、表格、提醒块、公式与 Mermaid 图表模板：
+  - **数学公式模板**：\`/math\`（通用公式块）、\`/math-align\`（多行对齐 \`aligned\`）、\`/math-matrix\`（矩阵 \`pmatrix\`）、\`/math-cases\`（分段函数 \`cases\`）、\`/math-frac\`（积分与分式）。
+  - **Mermaid 图表模板**：\`/mermaid\`（流程图）、\`/mermaid-seq\`（时序图）、\`/mermaid-gantt\`（甘特图）、\`/mermaid-class\`（类图）、\`/mermaid-er\`（ER 图）、\`/mermaid-state\`（状态图）、\`/mermaid-mindmap\`（思维导图）、\`/mermaid-pie\`（饼图）。
+- **在公式内输入 \`\\\` 补全 LaTeX 命令**：光标位于 \`$...$\` 或 \`$$...$$\` 内时，输入 \`\\\` 自动弹出常用 KaTeX 命令（\`\\frac\`、\`\\sqrt\`、\`\\sum\`、\`\\int\`、\`\\begin{aligned}\`、希腊字母与关系符号等）；带 \`{}\` 的命令回车后光标会自动落入括号内（普通正文或路径中的 \`\\\` 不会触发，连续输入 \`\\\\\` 换行也不会干扰）。
+- **在 Mermaid 代码块内自动补全关键字**：位于 \`\`\`\` \`\`\`mermaid \`\`\`\` 块内输入 \`flowchart\`、\`sequenceDiagram\`、\`participant\`、\`subgraph\`、\`loop\`、\`alt\` 等关键字时自动提示补全。
+- **编辑态下方同步实时预览**：实时预览模式下，光标进入 \`$$...$$\` 公式块或 \`\`\`\` \`\`\`mermaid \`\`\`\` 图表块展开源码时，块下方会自动显示同步更新的渲染预览（Mermaid 输入期间保留上一帧有效图表并提示未完成语法，避免闪烁）。
+
 ---
 
 ## 四、Markdown 完整语法示例（实时效果展示）
@@ -156,7 +164,7 @@ git status -sb
 > 使用 \`> [!NOTE]\`、\`> [!TIP]\`、\`> [!IMPORTANT]\`、\`> [!WARNING]\`、\`> [!CAUTION]\` 即可渲染彩色语义提示块，支持多行内容。
 
 ### 4.6 代码块语法高亮（120+ 语言）
-内置 CodeMirror / Lezer 真实语言解析器，带行号与右上角语言标签、一键复制按钮：
+内置 CodeMirror / Lezer 真实语言解析器，带行号、右上角语言标签与一键复制按钮；超过 20 行的代码块在预览时默认收起并预览前 6 行，点击底部栏即可展开全文：
 
 \`\`\`typescript
 interface NoteMeta {
@@ -171,6 +179,8 @@ export function formatSummary(meta: NoteMeta): string {
 \`\`\`
 
 ### 4.7 数学公式（KaTeX）与 Mermaid 流程图
+支持使用 \`/math\`、\`/mermaid\` 系列斜杠命令快速插入模板，在公式内输入 \`\\\` 补全 LaTeX 命令；在实时预览中点击公式或图表展开编辑时，下方会同步显示实时渲染结果。
+
 行内公式示例：$E = mc^2$，以及块级公式：
 
 $$
@@ -395,6 +405,14 @@ FoliaMD 支援為**每個筆記庫**以及庫內**任意子資料夾**單獨指�
 - 在原始碼模式下將滑鼠懸停於圖片連結上，會自動彈出懸浮卡片預覽圖片與解析度。
 - 在即時預覽或分割預覽中點擊任意圖片，可開啟全螢幕燈箱檢視原圖。
 
+### 3.5 \`/\` 斜線範本與 \`\\\` 公式指令補全
+- **輸入 \`/\` 插入常用範本**：在正文或空行輸入 \`/\`（可繼續輸入關鍵字篩選），即可一鍵插入標題、待辦、表格、提示區塊、公式與 Mermaid 圖表範本：
+  - **數學公式範本**：\`/math\`（通用公式區塊）、\`/math-align\`（多行對齊 \`aligned\`）、\`/math-matrix\`（矩陣 \`pmatrix\`）、\`/math-cases\`（分段函數 \`cases\`）、\`/math-frac\`（積分與分式）。
+  - **Mermaid 圖表範本**：\`/mermaid\`（流程圖）、\`/mermaid-seq\`（時序圖）、\`/mermaid-gantt\`（甘特圖）、\`/mermaid-class\`（類別圖）、\`/mermaid-er\`（ER 圖）、\`/mermaid-state\`（狀態圖）、\`/mermaid-mindmap\`（心智圖）、\`/mermaid-pie\`（圓餅圖）。
+- **在公式內輸入 \`\\\` 補全 LaTeX 指令**：游標位於 \`$...$\` 或 \`$$...$$\` 內時，輸入 \`\\\` 會自動彈出常用 KaTeX 指令（\`\\frac\`、\`\\sqrt\`、\`\\sum\`、\`\\int\`、\`\\begin{aligned}\`、希臘字母與關係符號等）；含 \`{}\` 的指令確認後游標會自動移入括號內（一般正文或路徑中的 \`\\\` 不會觸發，連續輸入 \`\\\\\` 換行亦不受影響）。
+- **在 Mermaid 程式碼區塊內自動補全關鍵字**：位於 \`\`\`\` \`\`\`mermaid \`\`\`\` 區塊內輸入 \`flowchart\`、\`sequenceDiagram\`、\`participant\`、\`subgraph\`、\`loop\`、\`alt\` 等關鍵字時會自動提示補全。
+- **編輯態下方同步即時預覽**：即時預覽模式下，游標進入 \`$$...$$\` 公式區塊或 \`\`\`\` \`\`\`mermaid \`\`\`\` 圖表區塊展開原始碼時，區塊下方會同步顯示即時渲染結果（Mermaid 輸入期間會保留上一幀有效圖表並提示未完成語法，避免閃爍）。
+
 ---
 
 ## 四、Markdown 完整語法範例（即時效果展示）
@@ -444,7 +462,7 @@ git status -sb
 > 使用 \`> [!NOTE]\`、\`> [!TIP]\`、\`> [!IMPORTANT]\`、\`> [!WARNING]\`、\`> [!CAUTION]\` 即可渲染彩色語意提示區塊，支援多行內容。
 
 ### 4.6 程式碼區塊語法高亮（120+ 語言）
-內建 CodeMirror / Lezer 真實語言解析器，附行號、右上角語言標籤與一鍵複製按鈕：
+內建 CodeMirror / Lezer 真實語言解析器，附行號、右上角語言標籤與一鍵複製按鈕；超過 20 行的程式碼區塊在預覽時預設收起並預覽前 6 行，點擊底部列即可展開全文：
 
 \`\`\`typescript
 interface NoteMeta {
@@ -459,6 +477,8 @@ export function formatSummary(meta: NoteMeta): string {
 \`\`\`
 
 ### 4.7 數學公式（KaTeX）與 Mermaid 流程圖
+支援使用 \`/math\`、\`/mermaid\` 系列斜線指令快速插入範本，在公式內輸入 \`\\\` 補全 LaTeX 指令；在即時預覽中點擊公式或圖表展開編輯時，下方會同步顯示即時渲染結果。
+
 行內公式範例：$E = mc^2$，以及區塊級公式：
 
 $$
@@ -681,6 +701,14 @@ Select text and press any of the keys below to wrap it cleanly (keeping your sel
 - Hover over any image link in Source Mode to see a floating thumbnail preview card with image dimensions.
 - Click any rendered image in Live Preview or Split Preview to open the full-screen Lightbox viewer.
 
+### 3.5 \`/\` Slash Templates & \`\\\` LaTeX Command Completion
+- **Type \`/\` to insert templates**: In prose or on an empty line, type \`/\` (and keep typing to filter) to insert headings, tasks, tables, callouts, math, and Mermaid templates:
+  - **Math templates**: \`/math\` (basic block), \`/math-align\` (\`aligned\`), \`/math-matrix\` (\`pmatrix\`), \`/math-cases\` (\`cases\`), \`/math-frac\` (integral & fraction).
+  - **Mermaid templates**: \`/mermaid\` (flowchart), \`/mermaid-seq\` (sequence), \`/mermaid-gantt\` (gantt), \`/mermaid-class\` (class diagram), \`/mermaid-er\` (ER diagram), \`/mermaid-state\` (state diagram), \`/mermaid-mindmap\` (mindmap), \`/mermaid-pie\` (pie chart).
+- **Type \`\\\` inside math to complete LaTeX commands**: When the cursor is inside \`$...$\` or \`$$...$$\`, typing \`\\\` suggests common KaTeX commands (\`\\frac\`, \`\\sqrt\`, \`\\sum\`, \`\\int\`, \`\\begin{aligned}\`, Greek letters, relations, etc.). Commands with \`{}\` place the cursor inside the braces automatically (\`\\\` outside math or typing \`\\\\\` for line breaks will not interrupt you).
+- **Mermaid keyword completion**: Inside \`\`\`\` \`\`\`mermaid \`\`\`\` blocks, keywords such as \`flowchart\`, \`sequenceDiagram\`, \`participant\`, \`subgraph\`, \`loop\`, and \`alt\` are auto-suggested.
+- **Live preview while editing blocks**: In Live Preview mode, moving the cursor into a \`$$...$$\` math block or \`\`\`\` \`\`\`mermaid \`\`\`\` block keeps the source editable while displaying a live rendered preview directly underneath (Mermaid keeps the last valid SVG while you type to prevent flicker).
+
 ---
 
 ## 4. Complete Markdown Syntax Showcase
@@ -730,7 +758,7 @@ Supports \`NOTE\`, \`TIP\`, \`IMPORTANT\`, \`WARNING\`, and \`CAUTION\`:
 > Use \`> [!NOTE]\`, \`> [!TIP]\`, \`> [!IMPORTANT]\`, \`> [!WARNING]\`, or \`> [!CAUTION]\` to render multi-line semantic callout boxes.
 
 ### 4.6 Syntax-Highlighted Code Blocks (120+ Languages)
-Powered by real CodeMirror / Lezer parsers with line numbers, language badge, and one-click copy:
+Powered by real CodeMirror / Lezer parsers with line numbers, language badge, and one-click copy. Code blocks over 20 lines auto-collapse in preview to show the first 6 lines with a toggle bar to expand:
 
 \`\`\`typescript
 interface NoteMeta {
@@ -745,6 +773,8 @@ export function formatSummary(meta: NoteMeta): string {
 \`\`\`
 
 ### 4.7 Math (KaTeX) & Mermaid Diagrams
+Use \`/math\` and \`/mermaid\` slash templates to insert blocks quickly, type \`\\\` inside math for LaTeX command completion, and enjoy a synchronized live preview below the block while editing in Live Preview mode.
+
 Inline math $E = mc^2$ and block math:
 
 $$
@@ -965,6 +995,14 @@ FoliaMD は \`FoliaMD.exe\` と同じ階層に \`portable.txt\` が存在する�
 - ソースモードで画像リンクにカーソルを合わせるとサムネイルと解像度をポップアップ表示します。
 - プレビュー上の画像をクリックすると全画面ライトボックスで拡大確認できます。
 
+### 3.5 \`/\` スラッシュテンプレートと \`\\\` 数式コマンド補完
+- **\`/\` を入力してテンプレート挿入**：本文または空行で \`/\` を入力すると、見出し・タスク・テーブル・コールアウト・数式・Mermaid 図表のテンプレートを素早く挿入できます：
+  - **数式テンプレート**：\`/math\`（基本ブロック）、\`/math-align\`（複数行揃え \`aligned\`）、\`/math-matrix\`（行列 \`pmatrix\`）、\`/math-cases\`（場合分け \`cases\`）、\`/math-frac\`（積分・分数）。
+  - **Mermaid テンプレート**：\`/mermaid\`（フローチャート）、\`/mermaid-seq\`（シーケンス図）、\`/mermaid-gantt\`（ガントチャート）、\`/mermaid-class\`（クラス図）、\`/mermaid-er\`（ER 図）、\`/mermaid-state\`（状態遷移図）、\`/mermaid-mindmap\`（マインドマップ）、\`/mermaid-pie\`（円グラフ）。
+- **数式内で \`\\\` を入力して LaTeX 補完**：カーソルが \`$...$\` または \`$$...$$\` 内にあるとき、\`\\\` を入力すると代表的な KaTeX コマンド（\`\\frac\`・\`\\sqrt\`・\`\\sum\`・\`\\int\`・\`\\begin{aligned}\`・ギリシャ文字・関係記号など）を候補表示し、\`{}\` を含むコマンドは括弧内へ自動でカーソルを移動します（通常本文やパスの \`\\\`、改行の \`\\\\\` では邪魔しません）。
+- **Mermaid ブロック内のキーワード補完**：\`\`\`\` \`\`\`mermaid \`\`\`\` ブロック内で \`flowchart\`・\`sequenceDiagram\`・\`participant\`・\`subgraph\`・\`loop\`・\`alt\` などのキーワードを補完します。
+- **編集中ブロックの下部にリアルタイムプレビューを表示**：ライブプレビューモードで \`$$...$$\` 数式や \`\`\`\` \`\`\`mermaid \`\`\`\` 図表にカーソルを入れて編集すると、ソースの下に同期プレビューを表示します（Mermaid は入力中の構文未完成時も直前の有効な図を保持し、ちらつきを防ぎます）。
+
 ---
 
 ## 4. Markdown 記法サンプル（リアルタイム表示）
@@ -1014,7 +1052,7 @@ git status -sb
 > \`> [!NOTE]\`・\`> [!TIP]\`・\`> [!IMPORTANT]\`・\`> [!WARNING]\`・\`> [!CAUTION]\` で複数行対応のコールアウトカードを描画できます。
 
 ### 4.6 コードブロック構文ハイライト（120+ 言語）
-CodeMirror / Lezer による高精度ハイライト、行番号、言語ラベル、ワンクリックコピー付き：
+CodeMirror / Lezer による高精度ハイライト、行番号、言語ラベル、ワンクリックコピー付き。20 行を超えるコードブロックはプレビュー時に自動で折りたたまれ、先頭 6 行を表示します：
 
 \`\`\`typescript
 interface NoteMeta {
@@ -1029,6 +1067,8 @@ export function formatSummary(meta: NoteMeta): string {
 \`\`\`
 
 ### 4.7 数式（KaTeX）と Mermaid 図表
+\`/math\`・\`/mermaid\` 系スラッシュテンプレートと数式内の \`\\\` コマンド補完に対応し、ライブプレビュー編集中はブロック直下に同期プレビューを表示します。
+
 インライン数式 $E = mc^2$ およびブロック数式：
 
 $$

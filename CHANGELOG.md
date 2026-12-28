@@ -1,5 +1,40 @@
 # 更新日志 (Changelog)
 
+## v0.3.3
+
+### ✨ 新增功能
+- **公式与 Mermaid 编辑效率增强（轻量组合，零新依赖）**：
+  - **扩展 `/` 斜杠模板**：数学公式新增 `/math-align`（`aligned`）、`/math-matrix`（`pmatrix`）、`/math-cases`（`cases`）、`/math-frac`（积分与分式）；Mermaid 新增 `/mermaid-seq`（时序图）、`/mermaid-gantt`（甘特图）、`/mermaid-class`（类图）、`/mermaid-er`（ER 图）、`/mermaid-state`（状态图）、`/mermaid-mindmap`（思维导图）、`/mermaid-pie`（饼图）。
+  - **新增公式内 `\` LaTeX 命令补全**：光标位于 `$...$` 或 `$$...$$` 内（且不在代码块中）输入 `\` 时自动弹出常用 KaTeX 命令、环境、希腊字母与关系运算符补全，带 `{}` 的命令回车后光标自动落入括号内，连续输入 `\\` 换行不干扰。
+  - **新增 Mermaid 关键字补全**：位于 ```` ```mermaid ```` 块内输入 ≥2 个字母时自动补全常用图类型与关键字（`flowchart`、`sequenceDiagram`、`participant`、`subgraph`、`loop`、`alt` 等）。
+  - **实时预览编辑态下方同步预览**：光标进入 `$$...$$` 公式块或 ```` ```mermaid ```` 块展开源码时，下方自动显示同步更新的渲染预览（公式 `80ms` / Mermaid `260ms` 防抖，复用 DOM 防闪烁，Mermaid 语法未完成时保留上一帧有效 SVG 并显示提示；首次点击进入即刻渲染）。
+  - **同步更新四语言使用说明**：在 `zh-CN` / `zh-TW` / `en-US` / `ja-JP` 使用说明中补充 `/` 斜杠模板、`\` LaTeX 命令补全、Mermaid 关键字补全及编辑态同步预览说明。
+
+### 🎨 体验优化
+- **超过 20 行代码块折叠预览由 3 行调整为 6 行**：同步更新实时预览（`CODE_FOLD_PREVIEW_LINES`）、分屏预览高度计算（随字号与行高自适应显示 6 行）与折叠计数文案及四语言使用说明。
+- **优化实时预览中嵌套引用行的选中背景**：新增轻量 `quoteSelectionPlugin` 与 `cm-md-quote-selected` 不透明底色，当选区完整覆盖引用行正文时填平整行背景，消除 CodeMirror 6 `drawSelection()` 默认造成的顶部/底部白缝、左侧阶梯缺口与叠加变深问题。
+
+### ⚡ 性能优化
+- **大文件保存（`save_file`）升级为二进制 IPC 帧 + 单次编码哈希 + 零拷贝快路径**：与 `read_file` 对称，前端改用 `[u32 LE metaLen][metaJson][rawUtf8]` 二进制帧传递保存内容，彻底绕过 `serde_json` 大文本转义与解析；Rust 端修复原先重复执行两次 `encode_text` + `hash_bytes` 的开销，并在标准 `UTF-8 / LF / 无 BOM` 场景直接零拷贝写盘。实测桌面端 `Ctrl+S` 保存耗时：`1MB` `177ms → 137ms`（-22%）、`2MB` `478ms → 273ms`（-43%）、`3MB` `521ms → 440ms`（-15%）。
+- **历史快照保存不再抢占 `Ctrl+S` 主路径**：将 `historySaveSnapshot` IPC 延后 `80ms` 触发，避免与大文件写盘及脏标记清除并发争抢主线程与通道。
+
+### 🧪 性能测试体系（零生产依赖）
+- **新增三层可复现基准测试工具（`scripts/perf/` 与 `src-tauri/examples/perf_bench.rs`）**：
+  - `generate-fixtures.mjs`：确定性生成 `100KB–3MB` Markdown 文档、`1/10/50` 图 Mermaid 文档、50 标签包、`1k/5k/10k` 文件树与 `1w/5w/10w` 搜索库（写入临时目录，不进仓库）。
+  - `perf_bench.rs`：Release 后端基准，覆盖文档读写、二进制 IPC 帧、原子保存、文件树扫描与全库搜索。
+  - `sample-process-tree.ps1` + `run-desktop-perf.mjs`：基于 WebView2 CDP 在独立便携目录运行真实桌面端测试（不污染真实配置与笔记库），覆盖冷启动、首/二次打开、真实剪贴板粘贴与输入延迟（P50/P95/P99）、Mermaid 滚动渲染、10/20/50 标签切换及整棵进程树 CPU / WorkingSet / Private 内存汇总。
+  - `soak-2h.mjs`：2 小时连续使用压测脚本，输出 JSONL / CSV / Markdown 趋势报告与静置期 `Private` 内存斜率检测。
+- **修复 WebView2 自定义启动参数覆盖环境变量的问题**：启动参数改为在保留默认省内存参数的同时，追加用户或压测脚本传入的 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`（如 `--remote-debugging-port`），对正常启动无任何影响。
+
+### 🐛 问题修复
+- **修复长期开关标签导致的 CSS 规则与内存持续泄漏（由 2 小时压测定位）**：
+  - 将 `MarkdownEditor.vue`、`DiffModal.vue`、`HistoryModal.vue` 中的 `HighlightStyle.define(...)` 及 `syntaxHighlighting(...)` 提升至模块级 `<script lang="ts">` 单例，避免每次挂载编辑器/弹窗时通过 CodeMirror `style-mod` 向样式表永久追加重复 CSS 规则（`v0.3.2` 压测 `+50` 次普通 Markdown 标签开关累计新增 `blink::StyleRule +1200`、`ImmutableCSSPropertyValueSet +1200`、`CSSVariableData +1150`、`CSSUnparsedDeclarationValue +1150`；修复后全部清零，连续 12 轮开关增量从 `+0.13 MB/轮` 收敛至 `+0.02 MB/轮`，复测 2 小时压测后半程静置谷值稳定在 `Private ~202–207 MB / JS Heap ~14.1–14.4 MB`）。
+  - `tabs.ts` 关闭标签（`closeTab`）时同步清理 `recoveryTimers`、`failedRemoteUrlsByTab`，并立即释放 `savedContent` 与 `externalConflict`。
+  - `livePreview.ts`（`MermaidWidget`）在异步 `mermaid.render()` 返回后增加 `box.isConnected` 判断，并在 `finally` / `catch` 中清理临时节点 `d${renderId}`，避免快速切/关标签后残留 DOM。
+- **修复实时预览下先单击引用第 2 行再跨行向上框选时，第 1 行 `>` 前缀无法被选中的问题**：在 `livePreview.ts` 松手补全逻辑中，即便拖拽起笔于已展开的行，只要形成跨行选区且顶部停在行首前缀后，均会自动将首行 `> ` / `>> ` / `# ` / `- ` 等前缀补入选区。
+
+---
+
 ## v0.3.2
 
 ### ✨ 新增功能

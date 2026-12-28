@@ -1,3 +1,38 @@
+<script lang="ts">
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { tags } from "@lezer/highlight";
+
+// Module-level singleton: never allocate inside <script setup>, or CodeMirror's style-mod
+// permanently appends duplicate CSS rules to document.adoptedStyleSheets on every tab mount.
+const foliaHighlightStyle = HighlightStyle.define([
+  { tag: [tags.heading, tags.heading1, tags.heading2, tags.heading3, tags.heading4, tags.heading5, tags.heading6], color: "var(--md-heading)", fontWeight: "700", textDecoration: "none" },
+  { tag: tags.strong, color: "var(--md-bold)", fontWeight: "700" },
+  { tag: tags.emphasis, fontStyle: "italic" },
+  { tag: tags.strikethrough, textDecoration: "line-through", color: "var(--text-muted)" },
+  { tag: [tags.link, tags.url], color: "var(--md-link)", textDecoration: "none" },
+  { tag: tags.monospace, color: "var(--md-code)" },
+  { tag: tags.quote, color: "var(--text-secondary)" },
+  { tag: [tags.comment, tags.lineComment, tags.blockComment, tags.docComment], color: "var(--syn-comment)", fontStyle: "italic" },
+  { tag: [tags.keyword, tags.controlKeyword, tags.definitionKeyword, tags.moduleKeyword, tags.modifier, tags.operatorKeyword, tags.self], color: "var(--syn-keyword)", fontWeight: "500" },
+  { tag: [tags.string, tags.docString, tags.character, tags.attributeValue, tags.special(tags.string)], color: "var(--syn-string)" },
+  { tag: [tags.regexp, tags.escape], color: "var(--syn-regexp)" },
+  { tag: [tags.number, tags.integer, tags.float, tags.unit], color: "var(--syn-number)" },
+  { tag: [tags.bool, tags.null, tags.atom], color: "var(--syn-bool)", fontWeight: "500" },
+  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.definition(tags.function(tags.variableName)), tags.labelName], color: "var(--syn-func)" },
+  { tag: [tags.macroName, tags.meta, tags.processingInstruction, tags.annotation, tags.documentMeta], color: "var(--syn-macro)" },
+  { tag: [tags.typeName, tags.className, tags.namespace, tags.standard(tags.typeName)], color: "var(--syn-type)" },
+  { tag: [tags.tagName], color: "var(--syn-tag)" },
+  { tag: [tags.attributeName, tags.propertyName, tags.definition(tags.propertyName)], color: "var(--syn-attr)" },
+  { tag: [tags.special(tags.variableName), tags.constant(tags.variableName), tags.definition(tags.variableName)], color: "var(--syn-var)" },
+  { tag: [tags.operator, tags.compareOperator, tags.arithmeticOperator, tags.logicOperator, tags.bitwiseOperator, tags.updateOperator, tags.definitionOperator], color: "var(--syn-operator)" },
+  { tag: [tags.punctuation, tags.bracket, tags.angleBracket, tags.squareBracket, tags.paren, tags.brace, tags.separator], color: "var(--syn-punct)" },
+  { tag: [tags.inserted], color: "var(--syn-inserted)" },
+  { tag: [tags.deleted], color: "var(--syn-deleted)" },
+  { tag: [tags.variableName, tags.content], color: "var(--text-primary)" },
+]);
+const foliaSyntaxHighlightingExt = syntaxHighlighting(foliaHighlightStyle);
+</script>
+
 <script setup lang="ts">
 import { nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from "vue";
 import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
@@ -14,8 +49,7 @@ import {
 import { defaultKeymap, history, historyKeymap, indentLess, indentMore } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { html as htmlLanguage } from "@codemirror/lang-html";
-import { HighlightStyle, syntaxHighlighting, bracketMatching, foldEffect, unfoldEffect, indentUnit } from "@codemirror/language";
-import { tags } from "@lezer/highlight";
+import { bracketMatching, foldEffect, unfoldEffect, indentUnit } from "@codemirror/language";
 import {
   SearchQuery,
   findNext,
@@ -119,33 +153,6 @@ let suppressDocChange = false;
 let restoringScroll = false;
 let freshMountPending = false;
 let lastKnownScrollTop = 0;
-
-const foliaHighlightStyle = HighlightStyle.define([
-  { tag: [tags.heading, tags.heading1, tags.heading2, tags.heading3, tags.heading4, tags.heading5, tags.heading6], color: "var(--md-heading)", fontWeight: "700", textDecoration: "none" },
-  { tag: tags.strong, color: "var(--md-bold)", fontWeight: "700" },
-  { tag: tags.emphasis, fontStyle: "italic" },
-  { tag: tags.strikethrough, textDecoration: "line-through", color: "var(--text-muted)" },
-  { tag: [tags.link, tags.url], color: "var(--md-link)", textDecoration: "none" },
-  { tag: tags.monospace, color: "var(--md-code)" },
-  { tag: tags.quote, color: "var(--text-secondary)" },
-  { tag: [tags.comment, tags.lineComment, tags.blockComment, tags.docComment], color: "var(--syn-comment)", fontStyle: "italic" },
-  { tag: [tags.keyword, tags.controlKeyword, tags.definitionKeyword, tags.moduleKeyword, tags.modifier, tags.operatorKeyword, tags.self], color: "var(--syn-keyword)", fontWeight: "500" },
-  { tag: [tags.string, tags.docString, tags.character, tags.attributeValue, tags.special(tags.string)], color: "var(--syn-string)" },
-  { tag: [tags.regexp, tags.escape], color: "var(--syn-regexp)" },
-  { tag: [tags.number, tags.integer, tags.float, tags.unit], color: "var(--syn-number)" },
-  { tag: [tags.bool, tags.null, tags.atom], color: "var(--syn-bool)", fontWeight: "500" },
-  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.definition(tags.function(tags.variableName)), tags.labelName], color: "var(--syn-func)" },
-  { tag: [tags.macroName, tags.meta, tags.processingInstruction, tags.annotation, tags.documentMeta], color: "var(--syn-macro)" },
-  { tag: [tags.typeName, tags.className, tags.namespace, tags.standard(tags.typeName)], color: "var(--syn-type)" },
-  { tag: [tags.tagName], color: "var(--syn-tag)" },
-  { tag: [tags.attributeName, tags.propertyName, tags.definition(tags.propertyName)], color: "var(--syn-attr)" },
-  { tag: [tags.special(tags.variableName), tags.constant(tags.variableName), tags.definition(tags.variableName)], color: "var(--syn-var)" },
-  { tag: [tags.operator, tags.compareOperator, tags.arithmeticOperator, tags.logicOperator, tags.bitwiseOperator, tags.updateOperator, tags.definitionOperator], color: "var(--syn-operator)" },
-  { tag: [tags.punctuation, tags.bracket, tags.angleBracket, tags.squareBracket, tags.paren, tags.brace, tags.separator], color: "var(--syn-punct)" },
-  { tag: [tags.inserted], color: "var(--syn-inserted)" },
-  { tag: [tags.deleted], color: "var(--syn-deleted)" },
-  { tag: [tags.variableName, tags.content], color: "var(--text-primary)" },
-]);
 
 const lineNumbersComp = new Compartment();
 const wordWrapComp = new Compartment();
@@ -1381,7 +1388,7 @@ function mountEditor() {
       ...(isLarge ? [] : [highlightSelectionMatches()]),
       search(),
       bracketMatching(),
-      syntaxHighlighting(foliaHighlightStyle),
+      foliaSyntaxHighlightingExt,
       langComp.of(initialLangExt),
       ...(enableMarkdownFeatures
         ? [autocompletion({ override: [completionSource], activateOnTyping: true })]

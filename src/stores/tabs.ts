@@ -759,16 +759,23 @@ export const useTabsStore = defineStore("tabs", () => {
 
       if (settings.state.historyEnabled) {
         const intervalSecs = Math.max(60, Math.round((settings.state.historyIntervalMinutes || 5) * 60));
-        void ipc
-          .historySaveSnapshot({
-            path: tab.path,
-            content: tab.content,
-            reason: manual ? "manual" : "auto",
-            minIntervalSecs: intervalSecs,
-            maxSnapshots: settings.state.historyMaxSnapshots,
-            force: manual,
-          })
-          .catch(() => {});
+        const snapPath = tab.path;
+        const snapContent = tab.content;
+        const snapReason = manual ? "manual" : "auto";
+        const snapMax = settings.state.historyMaxSnapshots;
+        // Defer snapshot IPC slightly so it never contends with Ctrl+S save completion
+        setTimeout(() => {
+          void ipc
+            .historySaveSnapshot({
+              path: snapPath,
+              content: snapContent,
+              reason: snapReason,
+              minIntervalSecs: intervalSecs,
+              maxSnapshots: snapMax,
+              force: manual,
+            })
+            .catch(() => {});
+        }, 80);
       }
 
       if (tab.workspaceId && !tab.isExternal && !tab.isVirtual) {
@@ -1181,6 +1188,10 @@ export const useTabsStore = defineStore("tabs", () => {
     const timer = autoSaveTimers.get(tab.id);
     if (timer) clearTimeout(timer);
     autoSaveTimers.delete(tab.id);
+    const recTimer = recoveryTimers.get(tab.id);
+    if (recTimer) clearTimeout(recTimer);
+    recoveryTimers.delete(tab.id);
+    failedRemoteUrlsByTab.delete(tab.id);
 
     selectedSplitTabIds.value = selectedSplitTabIds.value.filter((id) => id !== tabId);
 
@@ -1190,6 +1201,8 @@ export const useTabsStore = defineStore("tabs", () => {
     } else {
       // Release large document buffers immediately so closed tabs cannot retain MBs in closures
       tab.content = "";
+      tab.savedContent = "";
+      tab.externalConflict = null;
     }
     if (tab.isExternal) {
       void syncStandaloneRoots();

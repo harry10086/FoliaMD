@@ -1,11 +1,23 @@
+<script lang="ts">
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { tags } from "@lezer/highlight";
+
+const diffHighlightStyle = HighlightStyle.define([
+  { tag: [tags.heading, tags.heading1, tags.heading2, tags.heading3], color: "var(--md-heading)", fontWeight: "700" },
+  { tag: tags.strong, color: "var(--md-bold)", fontWeight: "700" },
+  { tag: [tags.link, tags.url], color: "var(--md-link)" },
+  { tag: tags.monospace, color: "var(--md-code)" },
+  { tag: [tags.comment, tags.meta], color: "var(--text-muted)" },
+]);
+const diffSyntaxHighlightingExt = syntaxHighlighting(diffHighlightStyle);
+</script>
+
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { MergeView } from "@codemirror/merge";
 import { EditorState } from "@codemirror/state";
 import { EditorView, lineNumbers } from "@codemirror/view";
 import { markdown } from "@codemirror/lang-markdown";
-import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { tags } from "@lezer/highlight";
 import { X, GitCompare, ChevronUp, ChevronDown } from "lucide-vue-next";
 import { useTabsStore } from "@/stores/tabs";
 import { useI18n } from "@/core/i18n";
@@ -18,14 +30,6 @@ let mergeView: MergeView | null = null;
 const chunkCount = ref(0);
 const currentChunkIdx = ref(-1);
 
-const diffHighlightStyle = HighlightStyle.define([
-  { tag: [tags.heading, tags.heading1, tags.heading2, tags.heading3], color: "var(--md-heading)", fontWeight: "700" },
-  { tag: tags.strong, color: "var(--md-bold)", fontWeight: "700" },
-  { tag: [tags.link, tags.url], color: "var(--md-link)" },
-  { tag: tags.monospace, color: "var(--md-code)" },
-  { tag: [tags.comment, tags.meta], color: "var(--text-muted)" },
-]);
-
 function mountMerge() {
   if (mergeView) { mergeView.destroy(); mergeView = null; }
   chunkCount.value = 0;
@@ -37,7 +41,7 @@ function mountMerge() {
     EditorView.lineWrapping,
     EditorState.readOnly.of(true),
     markdown(),
-    syntaxHighlighting(diffHighlightStyle),
+    diffSyntaxHighlightingExt,
   ];
 
   mergeView = new MergeView({

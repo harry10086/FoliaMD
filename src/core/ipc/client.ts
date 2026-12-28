@@ -242,6 +242,34 @@ export function parseIpcError(err: unknown): FoliaIpcError {
 }
 
 const utf8Decoder = new TextDecoder("utf-8");
+const utf8Encoder = new TextEncoder();
+
+function encodeSaveFileFrame(params: {
+  path: string;
+  content: string;
+  encoding: string;
+  hasBom: boolean;
+  lineEnding: LineEnding;
+  expectedHash?: string | null;
+  force?: boolean;
+}): Uint8Array {
+  const metaJson = JSON.stringify({
+    path: params.path,
+    encoding: params.encoding,
+    hasBom: params.hasBom,
+    lineEnding: params.lineEnding,
+    expectedHash: params.expectedHash ?? null,
+    force: params.force ?? false,
+  });
+  const metaBytes = utf8Encoder.encode(metaJson);
+  const contentBytes = utf8Encoder.encode(params.content);
+  const frame = new Uint8Array(4 + metaBytes.length + contentBytes.length);
+  const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+  view.setUint32(0, metaBytes.length, true);
+  frame.set(metaBytes, 4);
+  frame.set(contentBytes, 4 + metaBytes.length);
+  return frame;
+}
 
 function decodeFileDocumentFrame(raw: ArrayBuffer | Uint8Array | FileDocument): FileDocument {
   if (!(raw instanceof ArrayBuffer) && !(raw instanceof Uint8Array)) {
@@ -281,15 +309,8 @@ export const ipc = {
     expectedHash?: string | null;
     force?: boolean;
   }): Promise<SaveFileResult> {
-    return invoke<SaveFileResult>("save_file", {
-      path: params.path,
-      content: params.content,
-      encoding: params.encoding,
-      hasBom: params.hasBom,
-      lineEnding: params.lineEnding,
-      expectedHash: params.expectedHash ?? null,
-      force: params.force ?? false,
-    });
+    const frame = encodeSaveFileFrame(params);
+    return invoke<SaveFileResult>("save_file", frame);
   },
 
   createFile(parentDir: string, name: string, initialContent = ""): Promise<string> {

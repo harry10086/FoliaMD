@@ -1,11 +1,23 @@
+<script lang="ts">
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { tags } from "@lezer/highlight";
+
+const historyHighlightStyle = HighlightStyle.define([
+  { tag: [tags.heading, tags.heading1, tags.heading2, tags.heading3], color: "var(--md-heading)", fontWeight: "700" },
+  { tag: tags.strong, color: "var(--md-bold)", fontWeight: "700" },
+  { tag: [tags.link, tags.url], color: "var(--md-link)" },
+  { tag: tags.monospace, color: "var(--md-code)" },
+  { tag: [tags.comment, tags.meta], color: "var(--text-muted)" },
+]);
+const historySyntaxHighlightingExt = syntaxHighlighting(historyHighlightStyle);
+</script>
+
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { MergeView } from "@codemirror/merge";
 import { EditorState } from "@codemirror/state";
 import { EditorView, lineNumbers } from "@codemirror/view";
 import { markdown } from "@codemirror/lang-markdown";
-import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { tags } from "@lezer/highlight";
 import { History, X, RotateCcw, Copy, Trash2, GitCompare, FileText, BookmarkPlus, ChevronUp, ChevronDown } from "lucide-vue-next";
 import { ipc, isTauriRuntime, parseIpcError, type HistoryEntryMeta } from "@/core/ipc/client";
 import { useTabsStore } from "@/stores/tabs";
@@ -36,14 +48,6 @@ const targetTab = computed(() => {
 });
 
 const selectedEntry = computed(() => entries.value.find((e) => e.id === selectedId.value) ?? null);
-
-const historyHighlightStyle = HighlightStyle.define([
-  { tag: [tags.heading, tags.heading1, tags.heading2, tags.heading3], color: "var(--md-heading)", fontWeight: "700" },
-  { tag: tags.strong, color: "var(--md-bold)", fontWeight: "700" },
-  { tag: [tags.link, tags.url], color: "var(--md-link)" },
-  { tag: tags.monospace, color: "var(--md-code)" },
-  { tag: [tags.comment, tags.meta], color: "var(--text-muted)" },
-]);
 
 function formatTimestamp(ms: number): string {
   const d = new Date(ms);
@@ -96,7 +100,7 @@ function mountDiffView() {
     EditorView.lineWrapping,
     EditorState.readOnly.of(true),
     markdown(),
-    syntaxHighlighting(historyHighlightStyle),
+    historySyntaxHighlightingExt,
   ];
 
   mergeView = new MergeView({

@@ -366,11 +366,19 @@ select {
   position: relative;
   border-left: 3px solid var(--md-quote-bar);
   margin-left: 4px;
-  padding-top: 3px;
-  padding-bottom: 3px;
+  padding-top: 0;
+  padding-bottom: 0;
   padding-right: 12px !important;
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--md-quote-bar) 8%, transparent);
+}
+/* Opaque full-box selection tint for fully selected blockquote lines so CM6's
+ * drawSelection() layer behind .cm-content never double-tints or leaves a top gap. */
+.cm-line.cm-md-quote-line.cm-md-quote-selected {
+  background: color-mix(in srgb, var(--accent) 34%, var(--bg-surface)) !important;
+}
+[data-theme-mode="dark"] .cm-line.cm-md-quote-line.cm-md-quote-selected {
+  background: color-mix(in srgb, var(--accent) 42%, var(--bg-surface)) !important;
 }
 .cm-md-quote-d2 {
   margin-left: 22px;
@@ -588,6 +596,60 @@ select {
 .folia-md-image-caption { font-size: 12px; color: var(--text-muted); margin-top: 4px; text-align: center; }
 .folia-md-image-error { display: inline-block; padding: 6px 12px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger); font-size: 12px; }
 .folia-md-math-block { padding: 14px 18px; margin: 0; overflow-x: auto; text-align: center; background: color-mix(in srgb, var(--md-code-bg) 45%, var(--bg-base)); border: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent); border-radius: 8px; }
+.folia-live-edit-preview-shell {
+  padding-top: 6px;
+}
+.folia-live-edit-preview {
+  position: relative;
+  border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--border-color));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-surface) 92%, var(--accent) 4%);
+  padding: 20px 14px 12px;
+  overflow-x: auto;
+}
+.folia-live-edit-preview-badge {
+  position: absolute;
+  top: 4px;
+  left: 10px;
+  font-size: 10.5px;
+  font-family: var(--font-ui);
+  color: var(--accent);
+  opacity: 0.82;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  user-select: none;
+}
+.folia-live-edit-preview-body.is-math {
+  text-align: center;
+  overflow-x: auto;
+}
+.folia-live-edit-preview-body.is-live-edit {
+  border: none;
+  background: transparent;
+  padding: 4px 0 0;
+  margin: 0;
+  min-height: 28px;
+}
+.folia-live-edit-preview-placeholder {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+}
+.folia-live-edit-preview-error {
+  margin-top: 8px;
+  padding: 5px 9px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-family: var(--font-code);
+  line-height: 1.45;
+  color: #b45309;
+  background: color-mix(in srgb, #f59e0b 12%, transparent);
+  border: 1px solid color-mix(in srgb, #f59e0b 32%, transparent);
+  word-break: break-word;
+}
+[data-theme-mode="dark"] .folia-live-edit-preview-error {
+  color: #fbbf24;
+}
 .folia-md-mermaid {
   position: relative;
   padding: 16px;
@@ -896,7 +958,7 @@ select {
 .folia-code-card.hide-line-nums .folia-code-ln {
   display: none;
 }
-.folia-code-card.is-folded .folia-code-row:nth-child(n + 4) {
+.folia-code-card.is-folded .folia-code-row:nth-child(n + 7) {
   display: none;
 }
 .folia-code-card.is-folded .folia-code-body {
@@ -936,7 +998,7 @@ select {
   margin: 0 !important;
 }
 .folia-preview-code-wrap.is-folded > pre {
-  max-height: 5.8em;
+  max-height: calc(6 * 0.88 * var(--editor-line-height, 1.78) * 1em + 16px);
   overflow: hidden;
   border-bottom-left-radius: 0;
   border-bottom-right-radius: 0;
