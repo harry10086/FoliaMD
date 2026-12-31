@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import {
   FolderPlus,
   FilePlus,
@@ -37,6 +37,7 @@ import {
   FolderOpen,
   FileUp,
   FileCode2,
+  FileText,
   AlertTriangle,
   ImageOff,
   GitBranch,
@@ -63,6 +64,8 @@ import { rewriteLinksInMarkdown } from "@/core/markdown/wikilinks";
 import {
   collectFolderJumpItems,
   getDefaultWorkspaceName,
+  getParentPath,
+  normalizePathKey,
   sortOrderLabel,
   useWorkspaceStore,
   type FolderJumpItem,
@@ -1421,16 +1424,383 @@ async function handleCompareWithActive() {
 }
 
 async function handleDropMove(payload: { srcPath: string; destDir: string }) {
+  if (normalizePathKey(getParentPath(payload.srcPath)) === normalizePathKey(payload.destDir)) {
+    return;
+  }
   try {
     const newPath = await ipc.movePath(payload.srcPath, payload.destDir);
     wsStore.handlePathRenamed(payload.srcPath, newPath);
     tabsStore.handlePathRenamed(payload.srcPath, newPath);
+    const destWs = wsStore.findWorkspaceForPath(payload.destDir);
+    if (destWs && normalizePathKey(destWs.rootPath) !== normalizePathKey(payload.destDir)) {
+      if (!wsStore.isFolderExpanded(payload.destDir)) {
+        wsStore.toggleFolder(payload.destDir);
+      }
+    }
     await wsStore.refreshWorkspacesForPaths([payload.srcPath, payload.destDir]);
     tabsStore.showToast(t("sidebar.movedFile"));
   } catch (err) {
     tabsStore.showToast(t("sidebar.moveFailed", { msg: parseIpcError(err).message }), 3500);
   }
 }
+
+// ============================================================
+// Pointer-based File/Folder Drag & Drop (bypasses HTML5 DnD conflicts
+// with Tauri's onDragDropEvent on Windows WebView2 in both installed & portable builds)
+// ============================================================
+const nodeDragGhost = reactive<{
+  active: boolean;
+  x: number;
+  y: number;
+  name: string;
+  isFolder: boolean;
+  hint: string;
+  invalid: boolean;
+}>({
+  active: false,
+  x: 0,
+  y: 0,
+  name: "",
+  isFolder: false,
+  hint: "",
+  invalid: false,
+});
+const nodeDropWsId = ref<string | null>(null);
+const nodeDropStickyKey = ref<string | null>(null);
+
+interface PendingNodeDrag {
+  node: FileNode;
+  startX: number;
+  startY: number;
+  started: boolean;
+  action:
+    | { kind: "move"; destDir: string }
+    | { kind: "reorder"; targetPath: string; position: "before" | "after" }
+    | null;
+}
+let pendingNodeDrag: PendingNodeDrag | null = null;
+let autoExpandTimer: ReturnType<typeof setTimeout> | null = null;
+let autoExpandTargetPath: string | null = null;
+let autoScrollRaf: number | null = null;
+let lastPointerX = 0;
+let lastPointerY = 0;
+
+function clearAutoExpandTimer() {
+  if (autoExpandTimer !== null) {
+    clearTimeout(autoExpandTimer);
+    autoExpandTimer = null;
+  }
+  autoExpandTargetPath = null;
+}
+
+function stopAutoScroll() {
+  if (autoScrollRaf !== null) {
+    cancelAnimationFrame(autoScrollRaf);
+    autoScrollRaf = null;
+  }
+}
+
+function clearNodeDropHighlight() {
+  wsStore.dropTargetPath = null;
+  wsStore.dropTargetZone = null;
+  nodeDropWsId.value = null;
+  nodeDropStickyKey.value = null;
+  nodeDragGhost.hint = "";
+  nodeDragGhost.invalid = false;
+  if (pendingNodeDrag) pendingNodeDrag.action = null;
+}
+
+function tickNodeDragAutoScroll() {
+  if (!pendingNodeDrag?.started) {
+    autoScrollRaf = null;
+    return;
+  }
+  const container = treeScrollRef.value;
+  if (container) {
+    const rect = container.getBoundingClientRect();
+    const edge = 34;
+    let delta = 0;
+    if (lastPointerY < rect.top + edge && lastPointerY >= rect.top - 16) {
+      delta = -Math.ceil(((rect.top + edge - lastPointerY) / edge) * 9);
+    } else if (lastPointerY > rect.bottom - edge && lastPointerY <= rect.bottom + 16) {
+      delta = Math.ceil(((lastPointerY - (rect.bottom - edge)) / edge) * 9);
+    }
+    if (delta !== 0) {
+      const prev = container.scrollTop;
+      container.scrollTop += delta;
+      if (container.scrollTop !== prev) {
+        updateNodeDragTarget(lastPointerX, lastPointerY);
+      }
+    }
+  }
+  autoScrollRaf = requestAnimationFrame(tickNodeDragAutoScroll);
+}
+
+function scheduleAutoExpand(folderPath: string) {
+  const key = normalizePathKey(folderPath);
+  if (autoExpandTargetPath === key) return;
+  clearAutoExpandTimer();
+  if (wsStore.isFolderExpanded(folderPath)) return;
+  autoExpandTargetPath = key;
+  autoExpandTimer = setTimeout(() => {
+    autoExpandTimer = null;
+    if (!pendingNodeDrag?.started) return;
+    if (!wsStore.isFolderExpanded(folderPath)) {
+      wsStore.toggleFolder(folderPath);
+    }
+  }, 600);
+}
+
+function isInvalidMoveDest(srcPath: string, srcIsFolder: boolean, destDir: string): boolean {
+  const srcKey = normalizePathKey(srcPath);
+  const destKey = normalizePathKey(destDir);
+  if (srcIsFolder && (destKey === srcKey || destKey.startsWith(`${srcKey}/`))) {
+    return true;
+  }
+  return false;
+}
+
+function updateNodeDragTarget(clientX: number, clientY: number) {
+  const drag = pendingNodeDrag;
+  if (!drag || !drag.started) return;
+  const srcPath = drag.node.path;
+  const srcIsFolder = drag.node.kind === "folder";
+  const srcKey = normalizePathKey(srcPath);
+  const srcParentKey = normalizePathKey(getParentPath(srcPath));
+
+  clearNodeDropHighlight();
+
+  const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+  if (!el) {
+    clearAutoExpandTimer();
+    return;
+  }
+
+  // 1) Sticky ancestor row (workspace root or expanded parent folder)
+  const stickyRow = el.closest(".tree-sticky-row[data-drop-dir]") as HTMLElement | null;
+  if (stickyRow?.dataset.dropDir) {
+    const destDir = stickyRow.dataset.dropDir;
+    const destName = stickyRow.dataset.dropName || folderNameFromDirPath(destDir);
+    if (isInvalidMoveDest(srcPath, srcIsFolder, destDir)) {
+      nodeDragGhost.invalid = true;
+      clearAutoExpandTimer();
+      return;
+    }
+    if (normalizePathKey(destDir) === srcParentKey) {
+      clearAutoExpandTimer();
+      return;
+    }
+    nodeDropStickyKey.value = stickyRow.dataset.stickyKey ?? null;
+    nodeDragGhost.hint = `→ ${destName}`;
+    drag.action = { kind: "move", destDir };
+    clearAutoExpandTimer();
+    return;
+  }
+
+  // 2) Workspace root header (supports moving back to root & cross-workspace moves)
+  const wsHeader = el.closest(".workspace-header[data-ws-header-id]") as HTMLElement | null;
+  if (wsHeader?.dataset.wsHeaderId) {
+    const ws = wsStore.workspaces.find((w) => w.id === wsHeader.dataset.wsHeaderId);
+    if (!ws || ws.missing) {
+      clearAutoExpandTimer();
+      return;
+    }
+    if (isInvalidMoveDest(srcPath, srcIsFolder, ws.rootPath)) {
+      nodeDragGhost.invalid = true;
+      clearAutoExpandTimer();
+      return;
+    }
+    if (normalizePathKey(ws.rootPath) === srcParentKey) {
+      clearAutoExpandTimer();
+      return;
+    }
+    nodeDropWsId.value = ws.id;
+    nodeDragGhost.hint = `→ ${ws.name}`;
+    drag.action = { kind: "move", destDir: ws.rootPath };
+    clearAutoExpandTimer();
+    return;
+  }
+
+  // 3) Tree node row (same-parent 3-zone reorder OR cross-folder/folder-inside move)
+  const row = el.closest(".tree-row[data-raw-path]") as HTMLElement | null;
+  if (!row?.dataset.rawPath) {
+    clearAutoExpandTimer();
+    return;
+  }
+
+  const targetPath = row.dataset.rawPath;
+  const targetIsFolder = row.dataset.nodeKind === "folder";
+  const targetKey = normalizePathKey(targetPath);
+
+  if (targetKey === srcKey || (srcIsFolder && targetKey.startsWith(`${srcKey}/`))) {
+    nodeDragGhost.invalid = true;
+    clearAutoExpandTimer();
+    return;
+  }
+
+  const targetParent = getParentPath(targetPath);
+  const sameParent = normalizePathKey(targetParent) === srcParentKey;
+  const rect = row.getBoundingClientRect();
+  const relY = rect.height > 0 ? (clientY - rect.top) / rect.height : 0.5;
+
+  if (sameParent) {
+    if (targetIsFolder) {
+      if (relY < 0.28) {
+        wsStore.dropTargetPath = targetKey;
+        wsStore.dropTargetZone = "before";
+        drag.action = { kind: "reorder", targetPath, position: "before" };
+        clearAutoExpandTimer();
+        return;
+      }
+      if (relY > 0.72) {
+        wsStore.dropTargetPath = targetKey;
+        wsStore.dropTargetZone = "after";
+        drag.action = { kind: "reorder", targetPath, position: "after" };
+        clearAutoExpandTimer();
+        return;
+      }
+      wsStore.dropTargetPath = targetKey;
+      wsStore.dropTargetZone = "inside";
+      nodeDragGhost.hint = `→ ${folderNameFromDirPath(targetPath)}`;
+      drag.action = { kind: "move", destDir: targetPath };
+      scheduleAutoExpand(targetPath);
+      return;
+    }
+
+    const pos: "before" | "after" = relY < 0.5 ? "before" : "after";
+    wsStore.dropTargetPath = targetKey;
+    wsStore.dropTargetZone = pos;
+    drag.action = { kind: "reorder", targetPath, position: pos };
+    clearAutoExpandTimer();
+    return;
+  }
+
+  // Different parent: drop on folder moves inside it; drop on file moves into its parent folder
+  if (targetIsFolder) {
+    wsStore.dropTargetPath = targetKey;
+    wsStore.dropTargetZone = "inside";
+    nodeDragGhost.hint = `→ ${folderNameFromDirPath(targetPath)}`;
+    drag.action = { kind: "move", destDir: targetPath };
+    scheduleAutoExpand(targetPath);
+    return;
+  }
+
+  if (isInvalidMoveDest(srcPath, srcIsFolder, targetParent)) {
+    nodeDragGhost.invalid = true;
+    clearAutoExpandTimer();
+    return;
+  }
+  const destKey = normalizePathKey(targetParent);
+  const destWs = wsStore.workspaces.find(
+    (w) => normalizePathKey(w.rootPath) === destKey
+  );
+  if (destWs) {
+    nodeDropWsId.value = destWs.id;
+    nodeDragGhost.hint = `→ ${destWs.name}`;
+  } else {
+    wsStore.dropTargetPath = destKey;
+    wsStore.dropTargetZone = "inside";
+    nodeDragGhost.hint = `→ ${folderNameFromDirPath(targetParent)}`;
+  }
+  drag.action = { kind: "move", destDir: targetParent };
+  clearAutoExpandTimer();
+}
+
+function finishNodeDrag(cancelled: boolean) {
+  window.removeEventListener("mousemove", onNodePointerDragMove);
+  window.removeEventListener("mouseup", onNodePointerDragUp);
+  window.removeEventListener("keydown", onNodePointerDragKeyDown);
+  stopAutoScroll();
+  clearAutoExpandTimer();
+
+  const drag = pendingNodeDrag;
+  pendingNodeDrag = null;
+  const wasStarted = Boolean(drag?.started);
+  const action = cancelled ? null : drag?.action ?? null;
+  const srcPath = drag?.node.path ?? null;
+
+  clearNodeDropHighlight();
+  wsStore.draggingNodePath = null;
+  nodeDragGhost.active = false;
+  nodeDragGhost.name = "";
+  nodeDragGhost.hint = "";
+  nodeDragGhost.invalid = false;
+
+  if (wasStarted) {
+    document.body.style.userSelect = "";
+    document.body.style.cursor = "";
+    wsStore.lastNodeDragEndAt = Date.now();
+  }
+
+  if (srcPath && action) {
+    if (action.kind === "reorder") {
+      handleReorderSibling({
+        srcPath,
+        targetPath: action.targetPath,
+        position: action.position,
+      });
+    } else if (action.kind === "move") {
+      void handleDropMove({ srcPath, destDir: action.destDir });
+    }
+  }
+}
+
+function onNodePointerDragMove(e: MouseEvent) {
+  const drag = pendingNodeDrag;
+  if (!drag) return;
+  lastPointerX = e.clientX;
+  lastPointerY = e.clientY;
+  if (!drag.started) {
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (dx * dx + dy * dy < 25) return; // 5px drag threshold
+    drag.started = true;
+    wsStore.draggingNodePath = drag.node.path;
+    nodeDragGhost.active = true;
+    nodeDragGhost.name = drag.node.name;
+    nodeDragGhost.isFolder = drag.node.kind === "folder";
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "grabbing";
+    if (autoScrollRaf === null) {
+      autoScrollRaf = requestAnimationFrame(tickNodeDragAutoScroll);
+    }
+  }
+  nodeDragGhost.x = e.clientX + 14;
+  nodeDragGhost.y = e.clientY + 14;
+  updateNodeDragTarget(e.clientX, e.clientY);
+}
+
+function onNodePointerDragUp() {
+  finishNodeDrag(false);
+}
+
+function onNodePointerDragKeyDown(e: KeyboardEvent) {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    finishNodeDrag(true);
+  }
+}
+
+function onNodePointerDragStart(payload: { event: MouseEvent; node: FileNode }) {
+  if (payload.event.button !== 0 || hasQuery.value) return;
+  if (pendingNodeDrag) finishNodeDrag(true);
+  pendingNodeDrag = {
+    node: payload.node,
+    startX: payload.event.clientX,
+    startY: payload.event.clientY,
+    started: false,
+    action: null,
+  };
+  lastPointerX = payload.event.clientX;
+  lastPointerY = payload.event.clientY;
+  window.addEventListener("mousemove", onNodePointerDragMove);
+  window.addEventListener("mouseup", onNodePointerDragUp);
+  window.addEventListener("keydown", onNodePointerDragKeyDown);
+}
+
+onBeforeUnmount(() => {
+  if (pendingNodeDrag) finishNodeDrag(true);
+});
 </script>
 
 <template>
@@ -1644,7 +2014,13 @@ async function handleDropMove(payload: { srcPath: string; destDir: string }) {
           v-for="item in stickyAncestors"
           :key="item.key"
           class="tree-sticky-row"
-          :class="{ 'is-ws': item.kind === 'workspace' }"
+          :class="{
+            'is-ws': item.kind === 'workspace',
+            'is-node-drop-target': nodeDropStickyKey === item.key,
+          }"
+          :data-sticky-key="item.key"
+          :data-drop-dir="item.path"
+          :data-drop-name="item.name"
           :style="{ paddingLeft: `${Math.min(item.depth, 4) * 12 + 8}px` }"
           :title="t('sidebar.stickyCollapseTip', { name: item.name })"
           @click="handleStickyAncestorClick(item)"
@@ -1688,6 +2064,7 @@ async function handleDropMove(payload: { srcPath: string; destDir: string }) {
                 'ws-dragging': wsDragFromIdx === wsIdx,
                 'ws-drop-before': wsDragOverIdx === wsIdx && wsDragSide === 'before',
                 'ws-drop-after': wsDragOverIdx === wsIdx && wsDragSide === 'after',
+                'is-node-drop-target': nodeDropWsId === ws.id,
               }"
               @mousedown="onWsHeaderMouseDown(wsIdx, $event)"
               @click="handleWorkspaceHeaderClick(ws.id)"
@@ -1769,8 +2146,7 @@ async function handleDropMove(payload: { srcPath: string; destDir: string }) {
                 :depth="0"
                 @open-file="handleOpenFile"
                 @context-menu="openNodeContextMenu"
-                @drop-move="handleDropMove"
-                @reorder-sibling="handleReorderSibling"
+                @pointer-drag-start="onNodePointerDragStart"
               />
             </div>
           </template>
@@ -1833,6 +2209,20 @@ async function handleDropMove(payload: { srcPath: string; destDir: string }) {
         <Plus :size="14" /><span>{{ t("sidebar.addWorkspaceBtn") }}</span>
       </button>
     </div>
+
+    <Teleport to="body">
+      <div
+        v-if="nodeDragGhost.active"
+        class="tree-drag-ghost"
+        :class="{ 'is-invalid': nodeDragGhost.invalid }"
+        :style="{ left: `${nodeDragGhost.x}px`, top: `${nodeDragGhost.y}px` }"
+      >
+        <Folder v-if="nodeDragGhost.isFolder" :size="14" class="ghost-ico is-folder" />
+        <FileText v-else :size="14" class="ghost-ico" />
+        <span class="ghost-name">{{ nodeDragGhost.name }}</span>
+        <span v-if="nodeDragGhost.hint" class="ghost-hint">{{ nodeDragGhost.hint }}</span>
+      </div>
+    </Teleport>
 
     <!-- Context Menu & Prompt Dialog -->
     <Teleport to="body">
@@ -2646,6 +3036,54 @@ async function handleDropMove(payload: { srcPath: string; destDir: string }) {
   height: 2px;
   border-radius: 2px;
   background: var(--accent);
+}
+.workspace-header.is-node-drop-target,
+.tree-sticky-row.is-node-drop-target {
+  outline: 1.5px dashed var(--accent);
+  outline-offset: -1px;
+  background: var(--accent-soft) !important;
+}
+.tree-drag-ghost {
+  position: fixed;
+  z-index: 4000;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border-color));
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.18);
+  font-size: 12.5px;
+  font-family: var(--font-ui);
+  white-space: nowrap;
+}
+.tree-drag-ghost.is-invalid {
+  border-color: var(--danger);
+  opacity: 0.72;
+}
+.tree-drag-ghost .ghost-ico {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.tree-drag-ghost .ghost-ico.is-folder {
+  color: var(--accent);
+}
+.tree-drag-ghost .ghost-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.tree-drag-ghost .ghost-hint {
+  flex-shrink: 0;
+  color: var(--accent);
+  font-size: 11.5px;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ws-chevron {
   flex-shrink: 0;

@@ -1,5 +1,29 @@
 # 更新日志 (Changelog)
 
+## v0.3.4
+
+### 🎨 界面与交互优化
+- **升级为 Windows 11 文件管理器风格滚动条**：新增轻量 [fluentScrollbar.ts](src/core/ui/fluentScrollbar.ts) 与全局 Fluent 样式，固定预留 `12px` 轨道与上下各 `14px` 留白（零布局抖动）。平时/滚动时显示居中 `2px` 圆角细线，悬停或拖拽滑块时平滑变粗为 `6px` 并显现圆角箭头（`▲` / `▼` / `◄` / `►`），完整适配浅色与深色主题；代码块内部横向滚动条保持紧凑 `8px` 无箭头样式。
+
+### 🐛 问题修复
+- **修复侧边栏文件与文件夹无法拖拽移动的问题（安装版与便携版均生效）**：
+  - 移除易与 Tauri 窗口级 `onDragDropEvent`（外部文件拖入打开）在 Windows WebView2 上冲突的 HTML5 原生 `draggable` 拖放，改为与工作区排序一致的自定义指针拖拽（`mousedown` / `mousemove` / `mouseup`），保留外部文件拖入打开功能不受影响。
+  - 完善拖拽体验：`5px` 拖拽阈值防误触、跟随光标的浮动预览标签（显示图标、文件名与目标目录）、`Esc` 取消、禁止移入自身或子目录提示、同级节点上/下边缘插入线手动排序、支持拖到**工作区标题栏 / 吸顶父文件夹栏**移回根目录或父目录（含跨笔记库与跨盘符移动）、悬停折叠文件夹 `600ms` 自动展开、边缘自动平滑滚动，以及移入后自动展开目标文件夹并同步更新已打开标签页路径。
+- **修复滚动条拖拽跳动与上下震荡**：
+  - 将吸顶标题栏 `.sticky-headings-bar` 移入 `.editor-body` 改为 `position: absolute` 悬浮覆盖层（自动避开滚动条与小地图），消除拖拽经过标题时标题栏增减高度挤占 `scrollDOM.clientHeight` 导致的来回震荡环路。
+  - 为 `livePreview.ts` 中 `MathWidget`、`MermaidWidget`、`LiveEditPreviewWidget`、`CodeBlockWidget`、`TableWidget`、`HtmlTableWidget`、`DetailsWidget` 补齐 `estimatedHeight` 估算，大幅减少拖拽经过块级元素时的高度跳变。
+  - 修复 `observeWidgetResize` 混比 `contentRect.height` 与 `getBoundingClientRect().height` 导致的多余 `requestMeasure()` 调用（统一改为 `borderBoxSize.blockSize`）。
+
+### ⚡ 性能优化
+- **大幅提升几十页以上长文档的滚动条拖拽顺滑度**：
+  - `headingFolding.ts` 将标题折叠按钮计算改为按不可变文档对象 `WeakMap` 缓存的单遍 `O(N)` 扫描索引，并移除围栏代码块内的动态 `new RegExp`，消除每次滚动时的 `O(可见标题数 × 全文行数)` 扫描。
+  - `livePreview.ts` 将文档级行上下文（Frontmatter / 代码围栏 / 公式块 / Callout / 缩略语）改为 `WeakMap<doc, CachedDocLineContext>` 缓存（大文件支持按滚动进度增量续扫），并将 `doc.toString()` 改为仅在视口实际出现双链时惰性计算并缓存。
+  - `workspace.ts` 对 `getFilesInWorkspace` 的展平文件列表按 `ws.tree` 对象做 `WeakMap` 缓存，避免每次滚动校验双链重复遍历目录树。
+  - `MarkdownEditor.vue` 将 `scroll` 更新合并到 `requestAnimationFrame`，缓存 `contentDOM.paddingTop` 避免滚动帧内 `getComputedStyle()` 强制重算，并移除 `.sticky-headings-bar` 的 `backdrop-filter: blur(8px)`。
+  - `fluentScrollbar.ts` 增加 `e.buttons === 0` 兜底复位，防止原生滚动条吞掉 `pointerup` 后状态卡死。
+
+---
+
 ## v0.3.3
 
 ### ✨ 新增功能

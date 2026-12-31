@@ -19,6 +19,19 @@ import { t } from "@/core/i18n";
 
 const HEADING_RE = /^(#{1,6})\s+(.+?)\s*#*$/;
 
+function isFenceClose(trimmed: string, fenceChar: string, fenceLen: number): boolean {
+  let count = 0;
+  while (count < trimmed.length && trimmed.charCodeAt(count) === fenceChar.charCodeAt(0)) {
+    count++;
+  }
+  if (count < fenceLen) return false;
+  for (let i = count; i < trimmed.length; i++) {
+    const ch = trimmed.charCodeAt(i);
+    if (ch !== 32 && ch !== 9) return false;
+  }
+  return true;
+}
+
 /**
  * Scan the document to compute a per-line boolean mask indicating which 1-based lines
  * are inside YAML frontmatter or fenced code blocks.
@@ -53,8 +66,7 @@ function buildNonMarkdownMask(doc: Text): boolean[] {
       }
     } else {
       mask[i] = true;
-      const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`);
-      if (closeRe.test(trimmed)) {
+      if (isFenceClose(trimmed, fenceChar, fenceLen)) {
         fenceChar = "";
         fenceLen = 0;
       }
@@ -62,6 +74,57 @@ function buildNonMarkdownMask(doc: Text): boolean[] {
   }
 
   return mask;
+}
+
+interface HeadingFoldIndex {
+  mask: boolean[];
+  foldableLines: Set<number>;
+}
+
+const headingFoldIndexCache = new WeakMap<Text, HeadingFoldIndex>();
+
+function getHeadingFoldIndex(doc: Text): HeadingFoldIndex {
+  const cached = headingFoldIndexCache.get(doc);
+  if (cached) return cached;
+
+  const mask = buildNonMarkdownMask(doc);
+  const foldableLines = new Set<number>();
+  const stack: Array<{ line: number; level: number }> = [];
+  let lastNonBlankLine = 0;
+
+  for (let i = 1; i <= doc.lines; i++) {
+    const text = doc.line(i).text;
+    const isBlank = text.trim() === "";
+    if (!mask[i]) {
+      const m = HEADING_RE.exec(text);
+      if (m) {
+        const level = m[1].length;
+        while (stack.length > 0 && stack[stack.length - 1].level >= level) {
+          const popped = stack.pop()!;
+          if (lastNonBlankLine > popped.line) {
+            foldableLines.add(popped.line);
+          }
+        }
+        stack.push({ line: i, level });
+        lastNonBlankLine = i;
+        continue;
+      }
+    }
+    if (!isBlank) {
+      lastNonBlankLine = i;
+    }
+  }
+
+  while (stack.length > 0) {
+    const popped = stack.pop()!;
+    if (lastNonBlankLine > popped.line) {
+      foldableLines.add(popped.line);
+    }
+  }
+
+  const index: HeadingFoldIndex = { mask, foldableLines };
+  headingFoldIndexCache.set(doc, index);
+  return index;
 }
 
 /**
@@ -215,7 +278,7 @@ class HeadingFoldButtonWidget extends WidgetType {
 
 function buildHeadingFoldButtons(view: EditorView): DecorationSet {
   const doc = view.state.doc;
-  const mask = buildNonMarkdownMask(doc);
+  const { mask, foldableLines } = getHeadingFoldIndex(doc);
   const foldedLines = getFoldedHeadingLines(view.state);
   const builder = new RangeSetBuilder<Decoration>();
 
@@ -223,19 +286,16 @@ function buildHeadingFoldButtons(view: EditorView): DecorationSet {
     let pos = from;
     while (pos <= to) {
       const line = doc.lineAt(pos);
-      if (!mask[line.number] && HEADING_RE.test(line.text)) {
-        const range = computeMarkdownHeadingFoldRange(doc, line.number, mask);
-        if (range) {
-          const isFolded = foldedLines.has(line.number);
-          builder.add(
-            line.from,
-            line.from,
-            Decoration.widget({
-              widget: new HeadingFoldButtonWidget(line.number, isFolded),
-              side: -1,
-            })
-          );
-        }
+      if (!mask[line.number] && foldableLines.has(line.number)) {
+        const isFolded = foldedLines.has(line.number);
+        builder.add(
+          line.from,
+          line.from,
+          Decoration.widget({
+            widget: new HeadingFoldButtonWidget(line.number, isFolded),
+            side: -1,
+          })
+        );
       }
       if (line.to >= to) break;
       pos = line.to + 1;

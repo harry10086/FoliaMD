@@ -153,6 +153,8 @@ let suppressDocChange = false;
 let restoringScroll = false;
 let freshMountPending = false;
 let lastKnownScrollTop = 0;
+let scrollMetricsRaf: number | null = null;
+let cachedContentPaddingTop = 26;
 
 const lineNumbersComp = new Compartment();
 const wordWrapComp = new Compartment();
@@ -450,8 +452,7 @@ function updateStickyHeadings() {
     return;
   }
   const scrollTop = view.scrollDOM.scrollTop;
-  const contentPaddingTop = parseFloat(getComputedStyle(view.contentDOM).paddingTop) || 0;
-  const docViewportTop = scrollTop - contentPaddingTop;
+  const docViewportTop = scrollTop - cachedContentPaddingTop;
   if (docViewportTop <= 4) {
     if (stickyHeadings.value.length > 0) stickyHeadings.value = [];
     return;
@@ -1019,13 +1020,29 @@ function updateScrollMetrics() {
   const dom = view.scrollDOM;
   if (!restoringScroll && dom.isConnected && dom.clientHeight > 0) {
     lastKnownScrollTop = dom.scrollTop;
-    props.tab.scrollTop = dom.scrollTop;
+    if (props.tab.scrollTop !== lastKnownScrollTop) {
+      props.tab.scrollTop = lastKnownScrollTop;
+    }
   }
   const maxScroll = Math.max(1, dom.scrollHeight - dom.clientHeight);
-  scrollRatio.value = Math.max(0, Math.min(1, dom.scrollTop / maxScroll));
-  viewportRatio.value = Math.max(0.08, Math.min(1, dom.clientHeight / Math.max(1, dom.scrollHeight)));
-  emit("scroll-ratio", scrollRatio.value);
+  const nextRatio = Math.max(0, Math.min(1, dom.scrollTop / maxScroll));
+  const nextVp = Math.max(0.08, Math.min(1, dom.clientHeight / Math.max(1, dom.scrollHeight)));
+  if (Math.abs(nextRatio - scrollRatio.value) > 0.0002) {
+    scrollRatio.value = nextRatio;
+    emit("scroll-ratio", nextRatio);
+  }
+  if (Math.abs(nextVp - viewportRatio.value) > 0.001) {
+    viewportRatio.value = nextVp;
+  }
   updateStickyHeadings();
+}
+
+function handleScrollEvent() {
+  if (scrollMetricsRaf !== null) return;
+  scrollMetricsRaf = requestAnimationFrame(() => {
+    scrollMetricsRaf = null;
+    updateScrollMetrics();
+  });
 }
 
 function handleMinimapSeek(ratio: number) {
@@ -1487,7 +1504,8 @@ function mountEditor() {
   });
 
   view = new EditorView({ state, parent: hostRef.value });
-  view.scrollDOM.addEventListener("scroll", updateScrollMetrics, { passive: true });
+  cachedContentPaddingTop = parseFloat(getComputedStyle(view.contentDOM).paddingTop) || 26;
+  view.scrollDOM.addEventListener("scroll", handleScrollEvent, { passive: true });
   const initialOutline = enableMarkdownFeatures ? extractOutline(props.tab.content) : [];
   docHeadings.value = initialOutline;
   emit("outline-change", initialOutline);
@@ -1669,7 +1687,11 @@ onBeforeUnmount(() => {
     }
     props.tab.cursorPos = view.state.selection.main.head;
     restoringScroll = false;
-    view.scrollDOM.removeEventListener("scroll", updateScrollMetrics);
+    if (scrollMetricsRaf !== null) {
+      cancelAnimationFrame(scrollMetricsRaf);
+      scrollMetricsRaf = null;
+    }
+    view.scrollDOM.removeEventListener("scroll", handleScrollEvent);
     view.destroy();
     view = null;
   }
@@ -1750,33 +1772,37 @@ watch(() => props.tab.jumpNonce, () => {
         当前文件较大（{{ (tab.sizeBytes / 1024 / 1024).toFixed(1) }} MB），已自动关闭语法高亮、小地图与全量匹配高亮以保证流畅编辑。
       </template>
     </div>
-    <div v-if="tab.kind === 'markdown' && stickyHeadings.length > 0" class="sticky-headings-bar">
-      <div class="sticky-headings-inner">
-        <div
-          v-for="(h, idx) in stickyHeadings"
-          :key="`${h.line}-${h.level}`"
-          class="sticky-heading-row"
-          :class="{ 'is-current': idx === stickyHeadings.length - 1 }"
-          :style="{ paddingLeft: `${10 + idx * 14}px` }"
-          :title="t('editor.stickyJumpTip')"
-          @click="handleStickyJump(h.line)"
-        >
-          <button
-            type="button"
-            class="sticky-fold-btn"
-            :class="{ 'is-folded': foldedHeadingLines.has(h.line) }"
-            :title="foldedHeadingLines.has(h.line) ? t('editor.unfoldHeadingTip') : t('editor.foldHeadingTip')"
-            @click.stop="handleStickyToggleFold(h.line)"
+    <div class="editor-body">
+      <div
+        v-if="tab.kind === 'markdown' && stickyHeadings.length > 0"
+        class="sticky-headings-bar"
+        :class="{ 'has-minimap': settings.state.showMinimap && !tab.isLarge }"
+      >
+        <div class="sticky-headings-inner">
+          <div
+            v-for="(h, idx) in stickyHeadings"
+            :key="`${h.line}-${h.level}`"
+            class="sticky-heading-row"
+            :class="{ 'is-current': idx === stickyHeadings.length - 1 }"
+            :style="{ paddingLeft: `${10 + idx * 14}px` }"
+            :title="t('editor.stickyJumpTip')"
+            @click="handleStickyJump(h.line)"
           >
-            <ChevronRight v-if="foldedHeadingLines.has(h.line)" :size="15" :stroke-width="2.4" />
-            <ChevronDown v-else :size="15" :stroke-width="2.4" />
-          </button>
-          <span class="sticky-h-tag">H{{ h.level }}</span>
-          <span class="sticky-h-text">{{ h.text }}</span>
+            <button
+              type="button"
+              class="sticky-fold-btn"
+              :class="{ 'is-folded': foldedHeadingLines.has(h.line) }"
+              :title="foldedHeadingLines.has(h.line) ? t('editor.unfoldHeadingTip') : t('editor.foldHeadingTip')"
+              @click.stop="handleStickyToggleFold(h.line)"
+            >
+              <ChevronRight v-if="foldedHeadingLines.has(h.line)" :size="15" :stroke-width="2.4" />
+              <ChevronDown v-else :size="15" :stroke-width="2.4" />
+            </button>
+            <span class="sticky-h-tag">H{{ h.level }}</span>
+            <span class="sticky-h-text">{{ h.text }}</span>
+          </div>
         </div>
       </div>
-    </div>
-    <div class="editor-body">
       <EditorFindBar
         ref="findBarRef"
         :open="findBarOpen"
@@ -1915,12 +1941,20 @@ watch(() => props.tab.jumpNonce, () => {
 .editor-wrapper { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg-surface); }
 .large-file-banner { padding: 5px 14px; font-size: 12px; background: var(--accent-soft); color: var(--accent); border-bottom: 1px solid var(--border-color); }
 .sticky-headings-bar {
-  flex-shrink: 0;
-  background: color-mix(in srgb, var(--bg-surface) 94%, var(--bg-base));
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 12px;
+  background: color-mix(in srgb, var(--bg-surface) 97%, var(--bg-base));
   border-bottom: 1px solid var(--border-color);
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
   z-index: 20;
   padding: 2px 12px;
+  /* Overlay inside .editor-body so appearing/disappearing never resizes scrollDOM
+   * or causes scrollbar thumb drag jumping / oscillation! */
+}
+.sticky-headings-bar.has-minimap {
+  right: 106px;
 }
 .sticky-headings-inner {
   width: 100%;

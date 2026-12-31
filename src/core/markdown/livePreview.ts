@@ -182,8 +182,15 @@ function observeWidgetResize(el: HTMLElement, view: EditorView) {
   if (typeof ResizeObserver === "undefined") return;
   let lastH = el.getBoundingClientRect().height;
   const ro = new ResizeObserver((entries) => {
-    const nextH = entries[0]?.contentRect.height ?? el.getBoundingClientRect().height;
-    if (Math.abs(nextH - lastH) > 0.5 && view.dom.isConnected) {
+    const entry = entries[0];
+    const borderBlock = Array.isArray(entry?.borderBoxSize)
+      ? entry.borderBoxSize[0]?.blockSize
+      : (entry?.borderBoxSize as unknown as ResizeObserverSize | undefined)?.blockSize;
+    const nextH =
+      typeof borderBlock === "number" && borderBlock > 0
+        ? borderBlock
+        : el.getBoundingClientRect().height;
+    if (Math.abs(nextH - lastH) > 1 && view.dom.isConnected) {
       lastH = nextH;
       view.requestMeasure();
     }
@@ -364,6 +371,9 @@ class MathWidget extends WidgetType {
   ) {
     super();
   }
+  get estimatedHeight() {
+    return this.displayMode ? 76 : -1;
+  }
   eq(other: MathWidget) {
     return other.tex === this.tex && other.displayMode === this.displayMode;
   }
@@ -427,6 +437,9 @@ class MathWidget extends WidgetType {
 class MermaidWidget extends WidgetType {
   constructor(readonly code: string) {
     super();
+  }
+  get estimatedHeight() {
+    return 220;
   }
   eq(other: MermaidWidget) {
     return other.code === this.code;
@@ -638,6 +651,9 @@ class LiveEditPreviewWidget extends WidgetType {
   ) {
     super();
   }
+  get estimatedHeight() {
+    return this.kind === "math" ? 84 : 220;
+  }
   eq(other: LiveEditPreviewWidget) {
     return other.kind === this.kind && other.code === this.code;
   }
@@ -698,6 +714,13 @@ class CodeBlockWidget extends WidgetType {
     readonly lang: string
   ) {
     super();
+  }
+  get estimatedHeight() {
+    const lines = this.code ? this.code.split("\n").length : 1;
+    if (lines > CODE_AUTO_FOLD_THRESHOLD) {
+      return Math.round(CODE_FOLD_PREVIEW_LINES * 24 + 68);
+    }
+    return Math.round(lines * 24 + 44);
   }
   eq(other: CodeBlockWidget) {
     return other.code === this.code && other.lang === this.lang;
@@ -988,6 +1011,10 @@ class TableWidget extends WidgetType {
       other.notePath === this.notePath
     );
   }
+  get estimatedHeight() {
+    const rows = Math.max(2, this.rawMarkdown.split("\n").length - 1);
+    return Math.min(520, rows * 38 + 20);
+  }
   toDOM(view: EditorView) {
     const shell = document.createElement("div");
     shell.className = "folia-block-shell";
@@ -1229,6 +1256,11 @@ class HtmlTableWidget extends WidgetType {
       other.notePath === this.notePath
     );
   }
+  get estimatedHeight() {
+    const matches = this.rawHtml.match(/<tr\b/gi);
+    const rows = Math.max(2, matches ? matches.length : 2);
+    return Math.min(520, rows * 38 + 20);
+  }
   toDOM(view: EditorView) {
     const shell = document.createElement("div");
     shell.className = "folia-block-shell";
@@ -1321,6 +1353,9 @@ class DetailsWidget extends WidgetType {
   }
   eq(other: DetailsWidget) {
     return other.rawMarkdown === this.rawMarkdown && other.notePath === this.notePath;
+  }
+  get estimatedHeight() {
+    return /^<details\b[^>]*\bopen\b/i.test(this.rawMarkdown.trim()) ? 180 : 48;
   }
   toDOM(view: EditorView) {
     const shell = document.createElement("div");
@@ -1682,6 +1717,207 @@ export function parseAbbreviationDef(text: string): ParsedAbbreviation | null {
   return null;
 }
 
+interface InlineLineCtx {
+  inFrontmatter: boolean;
+  inCodeFence: boolean;
+  codeFenceLang: string;
+  inMathBlock: boolean;
+  calloutKind: string | null;
+  calloutRole: "head" | "body" | null;
+  calloutIsTail: boolean;
+}
+
+interface CachedDocLineContext {
+  scannedUpTo: number;
+  lineContext: Map<number, InlineLineCtx>;
+  abbrMap: Map<string, string>;
+  abbrDefLines: Set<number>;
+  fullDocText: string | null;
+  // Scanner continuation state for incremental large-file scanning
+  inFrontmatter: boolean;
+  inCodeFence: boolean;
+  codeFenceLang: string;
+  inMathBlock: boolean;
+  activeCalloutKind: string | null;
+}
+
+const docLineContextCache = new WeakMap<EditorView["state"]["doc"], CachedDocLineContext>();
+const DEFAULT_LINE_CTX: InlineLineCtx = {
+  inFrontmatter: false,
+  inCodeFence: false,
+  codeFenceLang: "",
+  inMathBlock: false,
+  calloutKind: null,
+  calloutRole: null,
+  calloutIsTail: false,
+};
+
+function getOrScanDocLineContext(
+  doc: EditorView["state"]["doc"],
+  targetEndLine: number
+): CachedDocLineContext {
+  let cached = docLineContextCache.get(doc);
+  if (!cached) {
+    cached = {
+      scannedUpTo: 0,
+      lineContext: new Map<number, InlineLineCtx>(),
+      abbrMap: new Map<string, string>(),
+      abbrDefLines: new Set<number>(),
+      fullDocText: null,
+      inFrontmatter: false,
+      inCodeFence: false,
+      codeFenceLang: "",
+      inMathBlock: false,
+      activeCalloutKind: null,
+    };
+    docLineContextCache.set(doc, cached);
+  }
+  const limit = Math.min(doc.lines, targetEndLine);
+  if (cached.scannedUpTo >= limit) {
+    return cached;
+  }
+
+  const calloutStartRe = /^\s*>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+.*|\s*)$/i;
+  let { inFrontmatter, inCodeFence, codeFenceLang, inMathBlock, activeCalloutKind } = cached;
+
+  for (let ln = cached.scannedUpTo + 1; ln <= limit; ln++) {
+    const text = doc.line(ln).text;
+    const trimmed = text.trim();
+
+    if (ln === 1 && trimmed === "---") {
+      inFrontmatter = true;
+      activeCalloutKind = null;
+      cached.lineContext.set(ln, {
+        inFrontmatter: true,
+        inCodeFence: false,
+        codeFenceLang: "",
+        inMathBlock: false,
+        calloutKind: null,
+        calloutRole: null,
+        calloutIsTail: false,
+      });
+      continue;
+    }
+    if (inFrontmatter) {
+      cached.lineContext.set(ln, {
+        inFrontmatter: true,
+        inCodeFence: false,
+        codeFenceLang: "",
+        inMathBlock: false,
+        calloutKind: null,
+        calloutRole: null,
+        calloutIsTail: false,
+      });
+      if (trimmed === "---" || trimmed === "...") inFrontmatter = false;
+      continue;
+    }
+
+    const fence = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+    if (fence && !inMathBlock) {
+      activeCalloutKind = null;
+      if (!inCodeFence) {
+        inCodeFence = true;
+        codeFenceLang = fence[2].trim().toLowerCase();
+      } else {
+        inCodeFence = false;
+        codeFenceLang = "";
+      }
+      cached.lineContext.set(ln, {
+        inFrontmatter: false,
+        inCodeFence: true,
+        codeFenceLang,
+        inMathBlock: false,
+        calloutKind: null,
+        calloutRole: null,
+        calloutIsTail: false,
+      });
+      continue;
+    }
+
+    if (!inCodeFence && trimmed === "$$") {
+      activeCalloutKind = null;
+      inMathBlock = !inMathBlock;
+      cached.lineContext.set(ln, {
+        inFrontmatter: false,
+        inCodeFence: false,
+        codeFenceLang: "",
+        inMathBlock: true,
+        calloutKind: null,
+        calloutRole: null,
+        calloutIsTail: false,
+      });
+      continue;
+    }
+
+    if (!inCodeFence && !inMathBlock) {
+      const abbrDef = parseAbbreviationDef(text);
+      if (abbrDef) {
+        cached.abbrMap.set(abbrDef.term, abbrDef.expansion);
+        cached.abbrDefLines.add(ln);
+      }
+
+      const cHead = calloutStartRe.exec(text);
+      if (cHead) {
+        activeCalloutKind = cHead[1].toLowerCase();
+        const nextIsQuote =
+          ln < doc.lines &&
+          /^\s*>/.test(doc.line(ln + 1).text) &&
+          !calloutStartRe.test(doc.line(ln + 1).text);
+        cached.lineContext.set(ln, {
+          inFrontmatter: false,
+          inCodeFence: false,
+          codeFenceLang: "",
+          inMathBlock: false,
+          calloutKind: activeCalloutKind,
+          calloutRole: "head",
+          calloutIsTail: !nextIsQuote,
+        });
+        continue;
+      }
+
+      if (activeCalloutKind && /^\s*>/.test(text)) {
+        const nextIsQuote =
+          ln < doc.lines &&
+          /^\s*>/.test(doc.line(ln + 1).text) &&
+          !calloutStartRe.test(doc.line(ln + 1).text);
+        cached.lineContext.set(ln, {
+          inFrontmatter: false,
+          inCodeFence: false,
+          codeFenceLang: "",
+          inMathBlock: false,
+          calloutKind: activeCalloutKind,
+          calloutRole: "body",
+          calloutIsTail: !nextIsQuote,
+        });
+        continue;
+      } else {
+        activeCalloutKind = null;
+      }
+    }
+
+    // Store non-default lines only to keep memory tiny even on huge files
+    if (inFrontmatter || inCodeFence || inMathBlock) {
+      cached.lineContext.set(ln, {
+        inFrontmatter,
+        inCodeFence,
+        codeFenceLang,
+        inMathBlock,
+        calloutKind: null,
+        calloutRole: null,
+        calloutIsTail: false,
+      });
+    }
+  }
+
+  cached.scannedUpTo = limit;
+  cached.inFrontmatter = inFrontmatter;
+  cached.inCodeFence = inCodeFence;
+  cached.codeFenceLang = codeFenceLang;
+  cached.inMathBlock = inMathBlock;
+  cached.activeCalloutKind = activeCalloutKind;
+  return cached;
+}
+
 function buildLineAndInlineDecorations(
   view: EditorView,
   cb: LivePreviewCallbacks,
@@ -1698,167 +1934,18 @@ function buildLineAndInlineDecorations(
       1
     );
 
-    let inFrontmatter = false;
-    let inCodeFence = false;
-    let codeFenceLang = "";
-    let inMathBlock = false;
-    let activeCalloutKind: string | null = null;
-
-    interface LineCtx {
-      inFrontmatter: boolean;
-      inCodeFence: boolean;
-      codeFenceLang: string;
-      inMathBlock: boolean;
-      calloutKind: string | null;
-      calloutRole: "head" | "body" | null;
-      calloutIsTail: boolean;
-    }
-
-    const lineContext = new Map<number, LineCtx>();
-    const abbrMap = new Map<string, string>();
-    const abbrDefLines = new Set<number>();
-
     const scanLimit = cb.isLargeFile() ? maxEndLine : doc.lines;
-    const calloutStartRe = /^\s*>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+.*|\s*)$/i;
-
-    for (let ln = 1; ln <= scanLimit; ln++) {
-      const text = doc.line(ln).text;
-      const trimmed = text.trim();
-
-      if (ln === 1 && trimmed === "---") {
-        inFrontmatter = true;
-        activeCalloutKind = null;
-        if (ln <= maxEndLine) {
-          lineContext.set(ln, {
-            inFrontmatter: true,
-            inCodeFence: false,
-            codeFenceLang: "",
-            inMathBlock: false,
-            calloutKind: null,
-            calloutRole: null,
-            calloutIsTail: false,
-          });
-        }
-        continue;
-      }
-      if (inFrontmatter) {
-        if (ln <= maxEndLine) {
-          lineContext.set(ln, {
-            inFrontmatter: true,
-            inCodeFence: false,
-            codeFenceLang: "",
-            inMathBlock: false,
-            calloutKind: null,
-            calloutRole: null,
-            calloutIsTail: false,
-          });
-        }
-        if (trimmed === "---" || trimmed === "...") inFrontmatter = false;
-        continue;
-      }
-
-      const fence = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
-      if (fence && !inMathBlock) {
-        activeCalloutKind = null;
-        if (!inCodeFence) {
-          inCodeFence = true;
-          codeFenceLang = fence[2].trim().toLowerCase();
-        } else {
-          inCodeFence = false;
-          codeFenceLang = "";
-        }
-        if (ln <= maxEndLine) {
-          lineContext.set(ln, {
-            inFrontmatter: false,
-            inCodeFence: true,
-            codeFenceLang,
-            inMathBlock: false,
-            calloutKind: null,
-            calloutRole: null,
-            calloutIsTail: false,
-          });
-        }
-        continue;
-      }
-
-      if (!inCodeFence && trimmed === "$$") {
-        activeCalloutKind = null;
-        inMathBlock = !inMathBlock;
-        if (ln <= maxEndLine) {
-          lineContext.set(ln, {
-            inFrontmatter: false,
-            inCodeFence: false,
-            codeFenceLang: "",
-            inMathBlock: true,
-            calloutKind: null,
-            calloutRole: null,
-            calloutIsTail: false,
-          });
-        }
-        continue;
-      }
-
-      if (!inCodeFence && !inMathBlock) {
-        const abbrDef = parseAbbreviationDef(text);
-        if (abbrDef) {
-          abbrMap.set(abbrDef.term, abbrDef.expansion);
-          abbrDefLines.add(ln);
-        }
-
-        const cHead = calloutStartRe.exec(text);
-        if (cHead) {
-          activeCalloutKind = cHead[1].toLowerCase();
-          if (ln <= maxEndLine) {
-            const nextIsQuote = ln < doc.lines && /^\s*>/.test(doc.line(ln + 1).text) && !calloutStartRe.test(doc.line(ln + 1).text);
-            lineContext.set(ln, {
-              inFrontmatter: false,
-              inCodeFence: false,
-              codeFenceLang: "",
-              inMathBlock: false,
-              calloutKind: activeCalloutKind,
-              calloutRole: "head",
-              calloutIsTail: !nextIsQuote,
-            });
-          }
-          continue;
-        }
-
-        if (activeCalloutKind && /^\s*>/.test(text)) {
-          if (ln <= maxEndLine) {
-            const nextIsQuote = ln < doc.lines && /^\s*>/.test(doc.line(ln + 1).text) && !calloutStartRe.test(doc.line(ln + 1).text);
-            lineContext.set(ln, {
-              inFrontmatter: false,
-              inCodeFence: false,
-              codeFenceLang: "",
-              inMathBlock: false,
-              calloutKind: activeCalloutKind,
-              calloutRole: "body",
-              calloutIsTail: !nextIsQuote,
-            });
-          }
-          continue;
-        } else {
-          activeCalloutKind = null;
-        }
-      }
-
-      if (ln <= maxEndLine) {
-        lineContext.set(ln, {
-          inFrontmatter,
-          inCodeFence,
-          codeFenceLang,
-          inMathBlock,
-          calloutKind: null,
-          calloutRole: null,
-          calloutIsTail: false,
-        });
-      }
-    }
+    const cachedCtx = getOrScanDocLineContext(doc, scanLimit);
+    const { lineContext, abbrMap, abbrDefLines } = cachedCtx;
 
     const processedLines = new Set<number>();
-    const fullDocText = cb.isWikilinkValid ? doc.toString() : "";
     const wikilinkValidator = cb.isWikilinkValid
-      ? (rawTarget: string) => cb.isWikilinkValid!(rawTarget, fullDocText)
+      ? (rawTarget: string) => {
+          if (cachedCtx.fullDocText === null) {
+            cachedCtx.fullDocText = doc.toString();
+          }
+          return cb.isWikilinkValid!(rawTarget, cachedCtx.fullDocText);
+        }
       : undefined;
 
     for (const range of view.visibleRanges) {
@@ -1871,7 +1958,7 @@ function buildLineAndInlineDecorations(
 
         const line = doc.line(ln);
         const text = line.text;
-        const ctx = lineContext.get(ln);
+        const ctx = lineContext.get(ln) ?? DEFAULT_LINE_CTX;
         const lineActive = isRangeActive(view, line.from, line.to, expandOnlyWhenCollapsed);
 
         if (ctx?.inFrontmatter) {

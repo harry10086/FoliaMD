@@ -81,19 +81,123 @@ select {
   color: inherit;
 }
 
-::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+:root {
+  --sb-track: rgba(0, 0, 0, 0.028);
+  --sb-track-hover: rgba(0, 0, 0, 0.048);
+  --sb-thumb: rgba(0, 0, 0, 0.36);
+  --sb-thumb-hover: rgba(0, 0, 0, 0.52);
+  --sb-thumb-active: rgba(0, 0, 0, 0.64);
+  --sb-arrow-up: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='14' viewBox='0 0 12 14'%3E%3Cpath d='M6 4.2c.25 0 .48.12.63.32l3.1 4.2A.78.78 0 0 1 9.1 10H2.9a.78.78 0 0 1-.63-1.28l3.1-4.2A.78.78 0 0 1 6 4.2Z' fill='rgba(0,0,0,0.48)'/%3E%3C/svg%3E");
+  --sb-arrow-down: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='14' viewBox='0 0 12 14'%3E%3Cpath d='M6 9.8a.78.78 0 0 1-.63-.32l-3.1-4.2A.78.78 0 0 1 2.9 4h6.2a.78.78 0 0 1 .63 1.28l-3.1 4.2a.78.78 0 0 1-.63.32Z' fill='rgba(0,0,0,0.48)'/%3E%3C/svg%3E");
+  --sb-arrow-left: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='12' viewBox='0 0 14 12'%3E%3Cpath d='M4.2 6c0-.25.12-.48.32-.63l4.2-3.1A.78.78 0 0 1 10 2.9v6.2a.78.78 0 0 1-1.28.63l-4.2-3.1A.78.78 0 0 1 4.2 6Z' fill='rgba(0,0,0,0.48)'/%3E%3C/svg%3E");
+  --sb-arrow-right: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='12' viewBox='0 0 14 12'%3E%3Cpath d='M9.8 6a.78.78 0 0 1-.32.63l-4.2 3.1A.78.78 0 0 1 4 9.1V2.9a.78.78 0 0 1 1.28-.63l4.2 3.1c.2.15.32.38.32.63Z' fill='rgba(0,0,0,0.48)'/%3E%3C/svg%3E");
 }
-::-webkit-scrollbar-track {
+[data-theme-mode="dark"] {
+  --sb-track: rgba(255, 255, 255, 0.03);
+  --sb-track-hover: rgba(255, 255, 255, 0.06);
+  --sb-thumb: rgba(255, 255, 255, 0.34);
+  --sb-thumb-hover: rgba(255, 255, 255, 0.54);
+  --sb-thumb-active: rgba(255, 255, 255, 0.68);
+  --sb-arrow-up: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='14' viewBox='0 0 12 14'%3E%3Cpath d='M6 4.2c.25 0 .48.12.63.32l3.1 4.2A.78.78 0 0 1 9.1 10H2.9a.78.78 0 0 1-.63-1.28l3.1-4.2A.78.78 0 0 1 6 4.2Z' fill='rgba(255,255,255,0.58)'/%3E%3C/svg%3E");
+  --sb-arrow-down: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='14' viewBox='0 0 12 14'%3E%3Cpath d='M6 9.8a.78.78 0 0 1-.63-.32l-3.1-4.2A.78.78 0 0 1 2.9 4h6.2a.78.78 0 0 1 .63 1.28l-3.1 4.2a.78.78 0 0 1-.63.32Z' fill='rgba(255,255,255,0.58)'/%3E%3C/svg%3E");
+  --sb-arrow-left: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='12' viewBox='0 0 14 12'%3E%3Cpath d='M4.2 6c0-.25.12-.48.32-.63l4.2-3.1A.78.78 0 0 1 10 2.9v6.2a.78.78 0 0 1-1.28.63l-4.2-3.1A.78.78 0 0 1 4.2 6Z' fill='rgba(255,255,255,0.58)'/%3E%3C/svg%3E");
+  --sb-arrow-right: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='12' viewBox='0 0 14 12'%3E%3Cpath d='M9.8 6a.78.78 0 0 1-.32.63l-4.2 3.1A.78.78 0 0 1 4 9.1V2.9a.78.78 0 0 1 1.28-.63l4.2 3.1c.2.15.32.38.32.63Z' fill='rgba(255,255,255,0.58)'/%3E%3C/svg%3E");
+}
+
+/* Windows 11 File Explorer-style Fluent scrollbar:
+ * - Always reserves 12px gutter & 14px top/bottom button gaps (zero layout shift).
+ * - Idle: thin 2px centered rounded line.
+ * - Hover/drag (.is-sb-hover): thicker 6px rounded pill + rounded ▲▼ arrows. */
+::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+::-webkit-scrollbar-corner {
   background: transparent;
 }
-::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--text-muted) 35%, transparent);
-  border-radius: 999px;
+::-webkit-scrollbar-track {
+  background: var(--sb-track);
 }
+.is-sb-hover::-webkit-scrollbar-track,
+::-webkit-scrollbar-track:hover {
+  background: var(--sb-track-hover);
+}
+::-webkit-scrollbar-thumb {
+  background-color: var(--sb-thumb);
+  border: 5px solid transparent;
+  background-clip: content-box;
+  border-radius: 999px;
+  min-height: 36px;
+  min-width: 36px;
+}
+.is-sb-hover::-webkit-scrollbar-thumb,
 ::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--text-muted) 60%, transparent);
+  border: 3px solid transparent;
+  background-color: var(--sb-thumb-hover);
+}
+::-webkit-scrollbar-thumb:active {
+  border: 3px solid transparent;
+  background-color: var(--sb-thumb-active);
+}
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+::-webkit-scrollbar-button:single-button:vertical:decrement,
+::-webkit-scrollbar-button:single-button:vertical:increment {
+  display: block;
+  width: 12px;
+  height: 14px;
+  background-color: var(--sb-track);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 12px 14px;
+}
+::-webkit-scrollbar-button:single-button:horizontal:decrement,
+::-webkit-scrollbar-button:single-button:horizontal:increment {
+  display: block;
+  width: 14px;
+  height: 12px;
+  background-color: var(--sb-track);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 14px 12px;
+}
+.is-sb-hover::-webkit-scrollbar-button:single-button:vertical:decrement,
+::-webkit-scrollbar-button:single-button:vertical:decrement:hover {
+  background-color: var(--sb-track-hover);
+  background-image: var(--sb-arrow-up);
+}
+.is-sb-hover::-webkit-scrollbar-button:single-button:vertical:increment,
+::-webkit-scrollbar-button:single-button:vertical:increment:hover {
+  background-color: var(--sb-track-hover);
+  background-image: var(--sb-arrow-down);
+}
+.is-sb-hover::-webkit-scrollbar-button:single-button:horizontal:decrement,
+::-webkit-scrollbar-button:single-button:horizontal:decrement:hover {
+  background-color: var(--sb-track-hover);
+  background-image: var(--sb-arrow-left);
+}
+.is-sb-hover::-webkit-scrollbar-button:single-button:horizontal:increment,
+::-webkit-scrollbar-button:single-button:horizontal:increment:hover {
+  background-color: var(--sb-track-hover);
+  background-image: var(--sb-arrow-right);
+}
+.folia-code-body::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.folia-code-body::-webkit-scrollbar-button:single-button:vertical:decrement,
+.folia-code-body::-webkit-scrollbar-button:single-button:vertical:increment,
+.folia-code-body::-webkit-scrollbar-button:single-button:horizontal:decrement,
+.folia-code-body::-webkit-scrollbar-button:single-button:horizontal:increment {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.folia-code-body::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
 }
 
 .cm-editor {

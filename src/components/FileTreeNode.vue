@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed } from "vue";
 import {
   ChevronRight,
   ChevronDown,
@@ -17,7 +17,7 @@ import {
   GripVertical,
 } from "lucide-vue-next";
 import type { FileNode } from "@/core/ipc/client";
-import { useWorkspaceStore, getParentPath, normalizePathKey, sortOrderLabel } from "@/stores/workspace";
+import { useWorkspaceStore, normalizePathKey, sortOrderLabel } from "@/stores/workspace";
 import { useGitStore } from "@/stores/git";
 import { useI18n } from "@/core/i18n";
 
@@ -31,13 +31,21 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "open-file", node: FileNode): void;
   (e: "context-menu", payload: { event: MouseEvent; node: FileNode }): void;
-  (e: "drop-move", payload: { srcPath: string; destDir: string }): void;
-  (e: "reorder-sibling", payload: { srcPath: string; targetPath: string; position: "before" | "after" }): void;
+  (e: "pointer-drag-start", payload: { event: MouseEvent; node: FileNode }): void;
 }>();
 
 const wsStore = useWorkspaceStore();
 const gitStore = useGitStore();
-const dropZone = ref<"before" | "inside" | "after" | null>(null);
+
+const selfKey = computed(() => normalizePathKey(props.node.path));
+const isDragging = computed(
+  () =>
+    wsStore.draggingNodePath !== null &&
+    normalizePathKey(wsStore.draggingNodePath) === selfKey.value
+);
+const dropZone = computed<"before" | "inside" | "after" | null>(() =>
+  wsStore.dropTargetPath === selfKey.value ? wsStore.dropTargetZone : null
+);
 
 const gitStatus = computed(() =>
   !isFolder.value ? gitStore.getFileStatus(props.node.path) : null
@@ -59,6 +67,7 @@ const explicitSort = computed(() =>
 );
 
 function handleClick() {
+  if (Date.now() - wsStore.lastNodeDragEndAt < 120) return;
   wsStore.selectedPath = props.node.path;
   if (isFolder.value) {
     wsStore.toggleFolder(props.node.path);
@@ -67,106 +76,16 @@ function handleClick() {
   }
 }
 
+function handleMouseDown(event: MouseEvent) {
+  if (event.button !== 0) return;
+  emit("pointer-drag-start", { event, node: props.node });
+}
+
 function handleContextMenu(event: MouseEvent) {
   event.preventDefault();
   event.stopPropagation();
   wsStore.selectedPath = props.node.path;
   emit("context-menu", { event, node: props.node });
-}
-
-function handleDragStart(event: DragEvent) {
-  if (!event.dataTransfer) return;
-  wsStore.draggingNodePath = props.node.path;
-  event.dataTransfer.setData("application/x-folia-path", props.node.path);
-  event.dataTransfer.setData("application/x-folia-kind", props.node.kind);
-  event.dataTransfer.setData("text/plain", props.node.name);
-  event.dataTransfer.effectAllowed = "copyMove";
-}
-
-function handleDragEnd() {
-  wsStore.draggingNodePath = null;
-  dropZone.value = null;
-}
-
-function computeDropZone(event: DragEvent): "before" | "inside" | "after" | null {
-  const dragging = wsStore.draggingNodePath;
-  if (!dragging) {
-    // Fallback if external drag with x-folia-path
-    if (isFolder.value && event.dataTransfer?.types.includes("application/x-folia-path")) {
-      return "inside";
-    }
-    return null;
-  }
-
-  const dragKey = normalizePathKey(dragging);
-  const selfKey = normalizePathKey(props.node.path);
-  // Cannot drop onto self or onto one of own descendants
-  if (dragKey === selfKey || selfKey.startsWith(`${dragKey}/`)) {
-    return null;
-  }
-
-  const sameParent =
-    normalizePathKey(getParentPath(dragging)) === normalizePathKey(getParentPath(props.node.path));
-
-  const row = event.currentTarget as HTMLElement | null;
-  if (!row) return isFolder.value ? "inside" : null;
-  const rect = row.getBoundingClientRect();
-  const relY = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5;
-
-  if (sameParent) {
-    if (isFolder.value) {
-      if (relY < 0.28) return "before";
-      if (relY > 0.72) return "after";
-      return "inside";
-    }
-    return relY < 0.5 ? "before" : "after";
-  }
-
-  // Cross-folder drag: drop onto any folder moves into it
-  return isFolder.value ? "inside" : null;
-}
-
-function handleDragOver(event: DragEvent) {
-  if (!event.dataTransfer?.types.includes("application/x-folia-path")) {
-    dropZone.value = null;
-    return;
-  }
-  const zone = computeDropZone(event);
-  dropZone.value = zone;
-  if (zone) {
-    event.preventDefault();
-    event.stopPropagation();
-  }
-}
-
-function handleDragLeave(event: DragEvent) {
-  const related = event.relatedTarget as Node | null;
-  const current = event.currentTarget as HTMLElement | null;
-  if (current && related && current.contains(related)) return;
-  dropZone.value = null;
-}
-
-function handleDrop(event: DragEvent) {
-  const zone = dropZone.value ?? computeDropZone(event);
-  dropZone.value = null;
-  const srcPath =
-    event.dataTransfer?.getData("application/x-folia-path") || wsStore.draggingNodePath;
-  wsStore.draggingNodePath = null;
-  if (!srcPath || !zone) return;
-  if (normalizePathKey(srcPath) === normalizePathKey(props.node.path)) return;
-
-  event.preventDefault();
-  event.stopPropagation();
-
-  if (zone === "before" || zone === "after") {
-    emit("reorder-sibling", {
-      srcPath,
-      targetPath: props.node.path,
-      position: zone,
-    });
-  } else if (zone === "inside" && isFolder.value) {
-    emit("drop-move", { srcPath, destDir: props.node.path });
-  }
 }
 </script>
 
@@ -181,20 +100,18 @@ function handleDrop(event: DragEvent) {
       class="tree-row"
       :class="{
         'is-selected': isSelected,
+        'is-dragging': isDragging,
         'is-drag-over': dropZone === 'inside',
         'is-drop-before': dropZone === 'before',
         'is-drop-after': dropZone === 'after',
       }"
       :data-node-path="wsStore.normalizeKey(node.path)"
+      :data-raw-path="node.path"
+      :data-node-kind="node.kind"
       :style="{ paddingLeft: `${depth * 14 + 10}px` }"
-      draggable="true"
+      @mousedown="handleMouseDown"
       @click="handleClick"
       @contextmenu="handleContextMenu"
-      @dragstart="handleDragStart"
-      @dragend="handleDragEnd"
-      @dragover="handleDragOver"
-      @dragleave="handleDragLeave"
-      @drop="handleDrop"
       :title="node.path"
     >
       <span class="tree-chevron">
@@ -246,8 +163,7 @@ function handleDrop(event: DragEvent) {
         :depth="depth + 1"
         @open-file="(n) => emit('open-file', n)"
         @context-menu="(p) => emit('context-menu', p)"
-        @drop-move="(p) => emit('drop-move', p)"
-        @reorder-sibling="(p) => emit('reorder-sibling', p)"
+        @pointer-drag-start="(p) => emit('pointer-drag-start', p)"
       />
     </div>
   </div>
@@ -267,10 +183,11 @@ function handleDrop(event: DragEvent) {
   user-select: none;
   color: var(--sidebar-text);
   font-size: 13px;
-  transition: background 0.12s ease;
+  transition: background 0.12s ease, opacity 0.12s ease;
 }
 .tree-row:hover { background: var(--sidebar-hover); }
 .tree-row.is-selected { background: var(--sidebar-active); font-weight: 500; color: var(--sidebar-text); }
+.tree-row.is-dragging { opacity: 0.42; }
 .tree-row.is-drag-over { outline: 1.5px dashed var(--accent); background: var(--accent-soft); }
 .tree-row.is-drop-before::before {
   content: "";
@@ -282,6 +199,7 @@ function handleDrop(event: DragEvent) {
   border-radius: 2px;
   background: var(--accent);
   pointer-events: none;
+  z-index: 2;
 }
 .tree-row.is-drop-after::after {
   content: "";
@@ -293,6 +211,7 @@ function handleDrop(event: DragEvent) {
   border-radius: 2px;
   background: var(--accent);
   pointer-events: none;
+  z-index: 2;
 }
 .tree-chevron { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--sidebar-text-muted); }
 .tree-icon { display: inline-flex; align-items: center; flex-shrink: 0; color: var(--sidebar-text-muted); }

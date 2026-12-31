@@ -262,8 +262,11 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   const folderSortOrders = ref<Record<string, SortOrder>>({});
   /** Per-directory manual child order (child names) keyed by `normalizePathKey(dirPath)` */
   const manualOrders = ref<Record<string, string[]>>({});
-  /** Active dragged tree node path (for reliable 3-zone sibling vs folder drop feedback in WebView2) */
+  /** Active dragged tree node path (pointer-based drag for reliable WebView2 & Tauri compatibility) */
   const draggingNodePath = ref<string | null>(null);
+  const dropTargetPath = ref<string | null>(null);
+  const dropTargetZone = ref<"before" | "inside" | "after" | null>(null);
+  const lastNodeDragEndAt = ref<number>(0);
   /** Per-workspace refresh revision counter (triggers scoped updates in AttachmentBar, etc.) */
   const workspaceRevisions = ref<Record<string, number>>({});
   const loading = ref(false);
@@ -312,12 +315,18 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     return best;
   }
 
+  const wsFilesCache = new WeakMap<FileNode, FileNode[]>();
+
   function getFilesInWorkspace(workspaceId: string | null): FileNode[] {
     if (!workspaceId) return allFiles.value;
     const ws = workspaces.value.find((w) => w.id === workspaceId);
     if (!ws) return allFiles.value;
+    if (!ws.tree) return [];
+    const cached = wsFilesCache.get(ws.tree);
+    if (cached) return cached;
     const out: FileNode[] = [];
     flattenNodes(ws.tree, out);
+    wsFilesCache.set(ws.tree, out);
     return out;
   }
 
@@ -864,6 +873,9 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     folderSortOrders,
     manualOrders,
     draggingNodePath,
+    dropTargetPath,
+    dropTargetZone,
+    lastNodeDragEndAt,
     workspaceRevisions,
     loading,
     allFiles,
